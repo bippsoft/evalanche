@@ -4,13 +4,28 @@ Terms used in the evalanche issues and documentation. Each entry links to the
 issue comment where the term was settled. Configuration targets and option
 selection arrive in M2.
 
+[c14]: https://github.com/bippsoft/evalanche/issues/14#issuecomment-7244564025
 [c15a]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225554488
 [c15b]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225965009
-[c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
-[c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
+[c15c]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7246833062
 [c16]: https://github.com/bippsoft/evalanche/issues/16#issuecomment-7245459354
+[c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
+[c18]: https://github.com/bippsoft/evalanche/issues/18#issuecomment-7246808096
+[c19]: https://github.com/bippsoft/evalanche/issues/19#issuecomment-7246832744
+[c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [i35]: https://github.com/bippsoft/evalanche/issues/35
+
+## Adding field
+
+A hint field that adjusts the derived strategy for a node, which is `edges`,
+`keys`, `size` or `define = "always"`. Adding fields combine with a replacing
+field under fixed rules. Settled in [#19][c19].
+
+## Base side
+
+The evaluation of the generated modules as drawn, labelled `base`. A merge case
+compares it against the transformed side. Settled in [#18][c18].
 
 ## Baseline evaluation
 
@@ -19,6 +34,12 @@ both evaluators before fuzzing, and a baseline that fails under either one is a
 target error. Settled in [#15][c15a]. It runs with a 60 s timeout and no heap
 cap, and any outcome class other than `success` fails it, as settled in
 [#16][c16].
+
+## Bug candidate
+
+An outcome class that forms a failure signature, which is `eval-error`,
+`stack-overflow`, `out-of-memory`, `timeout`, `output-limit` or `crash`.
+Settled in [#16][c16].
 
 ## Built-in table
 
@@ -47,12 +68,32 @@ The coverage reason `constraint-mismatch`, for a type node that carries a
 table name and fails its row. The option is left at its default. Settled in
 [#23][c23].
 
+## Coverage gap
+
+The expected outcome class `coverage-gap`, for an evaluation that fails because
+an option on the coverage list was accessed with no value defined. Settled in
+[#16][c16].
+
 ## Coverage list
 
 The per-run list of option paths that have no strategy or a high rejection
 rate. Each entry carries a path, a type, a reason and a consequence. The list
-is printed at the top of every report, and `--strict` turns any entry into a
-nonzero exit. Settled in [#17][c17].
+is printed at the top of every report. Settled in [#17][c17]. Under `--strict`
+a target that loads but has a coverage entry stops with exit `3`, as revised in
+[#15][c15c].
+
+## Cross-check
+
+The single Lix run of each shrunk reproducer. When Lix gives a different
+outcome class, the run records a `differential` signature that carries
+`foundBy` with the property that found it. Settled in [#14][c14].
+
+## Derived limits
+
+The fuzzing timeout and heap cap computed from the baseline evaluation. The
+timeout is the larger of 10 s and 10 times the slower baseline time, and the
+heap cap is the larger of `256M` and twice the larger baseline peak RSS.
+`--eval-timeout` and `--heap` replace them. Settled in [#16][c16].
 
 ## Edge value
 
@@ -66,6 +107,36 @@ The `@nix` line a result is classified from. It is the last level 0 `msg` line
 with a non-empty `raw_msg`, or else the last one whose `msg` starts with
 `error:`. Settled in [#16][c16].
 
+## Expect entry
+
+An item of the `expect` list in a hint set. It matches a normalised message by
+full regex, optionally with an option path and a file, and turns a deliberate
+throw in target code into `expected-error`. Settled in [#19][c19].
+
+## Expected error
+
+The outcome class `expected-error`, given to a result that a matched expect
+entry silences. It is checked in place of `eval-error` and is an expected
+outcome. Settled in [#19][c19].
+
+## Expected outcome
+
+An outcome class that never forms a signature and never affects the exit code.
+The classes are `success`, `rejected`, `assertion-failed` and `coverage-gap`,
+settled in [#16][c16], and `expected-error`, added in [#19][c19].
+
+## Failure signature
+
+The set of components that groups failures as one bug. These are the property,
+the outcome class and further components that depend on the class. Settled in
+[#14][c14].
+
+## Fixed settings
+
+The nine settings the harness passes as `--option` on every evaluation, each
+given explicitly even where it equals the evaluator default. A user override
+follows them. Settled in [#39][c39].
+
 ## Fixture directory
 
 The run-owned directory that generated path values point into. It holds a
@@ -74,10 +145,39 @@ Settled in [#17][c17].
 
 ## Generated module
 
-An attrset of generated definitions marked with
-`_file = "<evalanche-generated-N>"`. Its file path is one of the
-`generated_sources` of an evaluation, so a parse error in it is an internal
-error. Settled in [#16][c16] and built in [#35][i35].
+A module that holds generated definitions, marked with
+`_file = "<evalanche-generated-N>"` so that a rejection can be traced to it.
+Its file path is one of the `generated_sources` of an evaluation, so a parse
+error in it is an internal error. Settled in [#16][c16] and built in
+[#35][i35]. A case spreads its definitions over 1 to 4 generated modules, each
+with its own `_file`, as settled in [#18][c18].
+
+## Hint
+
+An entry that changes how values are generated or classified for an option path
+or a type. Hints are never signature components. Settled in [#19][c19].
+
+## Hint digest
+
+The sha256 over the canonical export of the declarative hints and the bytes of
+the Python file. Reports, reproducers and the corpus record it. Settled in
+[#19][c19].
+
+## Hint reference
+
+A value-tree node that prints as an index into `target.hints`, so that a
+derivation or a function in a hint is used as the exact Nix value. Settled in
+[#19][c19].
+
+## Hint set
+
+The merged hints of a target, its `--hints` files and its Python file. A later
+`--hints` file wins per key. Settled in [#19][c19].
+
+## Internal error
+
+The outcome class `internal-error`, for a result that blames evalanche itself.
+It stops the run with exit `2`. Settled in [#16][c16].
 
 ## Invalid mode
 
@@ -86,11 +186,39 @@ rejection. The rate is 0 by default and 0.05 when the flag is given without a
 value. A near miss that evaluates without error produces a finding with the
 signature `invalid value accepted`. Settled in [#17][c17].
 
+## Isolated run line
+
+The reproducer `run` command, which applies configuration isolation outside
+evalanche. Settled in [#39][c39].
+
+## Lowest generated priority
+
+The smallest `mkOverride` priority among the generated definitions at a
+position. Validity is enforced at this priority. Settled in [#18][c18].
+
+## Merge relation
+
+A transformation of the generated modules that must leave the evaluation
+outcome unchanged. The relations are `drop-losers`, `permute`, `split-merge`,
+`unwrap-if` and `push-down`, and each name is a signature component. Settled in
+[#18][c18].
+
+## Namespace level
+
+An attrset of options or a submodule value, where a wrapper applies to every
+option below it. It takes `mkIf`, `mkMerge` and `mkOverride` and never
+`mkOrder`. Settled in [#18][c18].
+
 ## No finite value
 
 The coverage reason `no-finite-value`, for a submodule that requires an
 option whose every value contains the submodule again. The generator never
 draws it. Built in [#35][i35].
+
+## Normalised message
+
+The CppNix message with ANSI codes stripped and literals replaced by `<int>`,
+`<float>`, `<name>`, `<store-path>` and `<fixture>`. Settled in [#14][c14].
 
 ## Option selection
 
@@ -99,17 +227,45 @@ of the option tree. Each prefix is a list of strings such as
 `[ "services" "nginx" ]`, and the `--option` and `--exclude` flags override the
 fields. Option selection arrives in M2. Settled in [#15][c15b].
 
+## Order-independent position
+
+A position whose type, including every nested type, merges to the same value
+in any definition order. `permute` moves only definitions at such positions.
+Settled in [#18][c18].
+
 ## Outcome class
 
 The single class assigned to one raw evaluation result, such as `success`,
 `rejected` or `eval-error`. `src/evalanche/outcome.py` checks the classes in a
-fixed order. Settled in [#16][c16].
+fixed order. Settled in [#16][c16]. `expected-error` became the twelfth class
+in [#19][c19].
+
+## Output limit
+
+The bound on an evaluation's output, 256 MiB in total and 64 MiB per line. An
+evaluator killed for passing it gets the class `output-limit`. Settled in
+[#16][c16].
+
+## Path hint
+
+A hint keyed by an option path written with the schema placeholders, as the
+coverage list prints it. Settled in [#19][c19].
 
 ## Path shorthand
 
 Module paths on the command line that stand for a `"modules"` target with the
 pinned `lib`. The paths form one target in the order given and also serve as
 its name. Settled in [#15][c15a].
+
+## Position
+
+An option path with concrete keys. Definitions, priorities and `permute` act
+on positions. Settled in [#18][c18].
+
+## Primary evaluator
+
+CppNix, which runs every example of `valid-input` and `merge`. Settled in
+[#14][c14].
 
 ## Probe
 
@@ -121,16 +277,86 @@ where metadata cannot tell two types apart. Settled in [#23][c23].
 A module that evalanche adds with `extendModules` to read values such as
 `lib.version` from a configuration. Settled in [#15][c15b].
 
+## Property verdict
+
+A result that a property computes over one or more evaluations, which is
+`property-violated` or `invalid-accepted`. A verdict is not an outcome class.
+Settled in [#16][c16].
+
+## Python hint
+
+A function in the hint set's Python file that takes a context and returns a
+strategy for one node. Settled in [#19][c19].
+
+## Rejected
+
+The expected outcome class `rejected`, for a module-system rejection of a
+generated definition. A type check or read-only message counts when every file
+it lists is a generated module, and a conflict or `uniq` message counts when at
+least one is. Settled in [#16][c16].
+
 ## Rejection rate
 
 The share of candidates in which a type check rejects the value generated for
 an option path. A path whose rate passes a threshold gets a `high-rejection`
 entry in the coverage list. Settled in [#17][c17].
 
+## Rejection threshold
+
+The rate above which an option path or an assertion message gets a
+`high-rejection` coverage entry. It is 10 percent, counted after 20
+candidates, and `--rejection-threshold` overrides it. Settled in [#16][c16].
+
+## Replacing field
+
+A hint field that replaces the derived strategy for a node and everything below
+it, which is `value`, `oneOf`, `range`, `python` or `define = "never"`. A hint
+holds at most one. Settled in [#19][c19].
+
+## Reproducer
+
+The standalone Nix file for one signature, runnable with
+`nix-instantiate --eval --strict FILE`. Settled in [#14][c14]. Its `run` line
+is the isolated command, and a following `plain` line, labelled as reading the
+host Nix configuration, gives the plain command, as revised in [#39][c39].
+
 ## Row
 
 One entry of the built-in table, matched on `name`, `functor` and a
 `description` pattern. Settled in [#23][c23].
+
+## Same outcome
+
+The rule for agreement between the base side and the transformed side. Both
+sides have the same outcome class, and either equal JSON values on `success` or
+equal normalised messages once the location block is removed. Settled in
+[#18][c18].
+
+## Signature block
+
+The part of the human report that describes one signature. Settled in
+[#14][c14].
+
+## Signature components
+
+The named fields of a failure signature. The corpus stores them, and replay
+matches on them. Settled in [#14][c14].
+
+## Signature id
+
+The first 8 hex digits of sha256 over the signature scheme version and the
+signature components. It is a display handle only. Settled in [#14][c14].
+
+## Signature scheme
+
+The version number of the signature rules, hashed into every signature id.
+Settled in [#14][c14].
+
+## Store variables
+
+`NIX_STORE_DIR`, `NIX_STATE_DIR`, `NIX_LOG_DIR`, `NIX_REMOTE` and
+`NIX_DAEMON_SOCKET_PATH`, the only `NIX_*` variables an evaluation receives.
+Settled in [#39][c39].
 
 ## Stub derivation
 
@@ -155,16 +381,54 @@ reported with exit code `2` and never as a failure signature. Settled in
 A Nix file passed with `-f` that holds an attrset of targets by name. Settled
 in [#15][c15a].
 
+## Target frame
+
+A trace frame whose canonical file lies under the target root and outside the
+`lib` in use. Settled in [#14][c14].
+
 ## Target kind
 
 The value of a target's `kind` attribute, which selects its fields and how it
 is evaluated. M1 has only `"modules"`, and M2 adds `"configuration"`. Settled
 in [#15][c15a].
 
+## Target root
+
+The directory that report positions are relative to. It is the flake
+`outPath`, the directory of the target file, or the common parent of shorthand
+modules. Settled in [#14][c14].
+
+## Time budget
+
+The wall-clock bound set by `--time-budget`, from the end of the baseline to
+the report. It covers generation, shrinking and the Lix cross-check, and when
+it expires each signature that is not fully shrunk reports its smallest example
+so far. Settled in [#16][c16].
+
+## Timeout confirmation
+
+The single serial rerun of a `timeout` from generation at the same timeout. The
+`timeout` is kept only if the rerun times out again. Settled in [#16][c16].
+
+## Transformed side
+
+The evaluation after the drawn merge relation, labelled `dropped`, `permuted`,
+`split`, `unwrapped` or `pushed`. Settled in [#18][c18].
+
+## Type hint
+
+A hint keyed by a type `name` or a schema id. An id hint beats a `name` hint,
+and a path hint beats both. Settled in [#19][c19].
+
 ## Type list
 
 The checked-in classification of every `lib.types` name at the verified rev,
 held in `LIB_TYPES`. Settled in [#23][c23].
+
+## User override
+
+A `--option NAME VALUE` given to `fuzz`, `replay` or `schema`. It applies after
+the fixed settings on both evaluators. Settled in [#39][c39].
 
 ## Value tree
 
