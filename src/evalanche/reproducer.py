@@ -5,7 +5,10 @@ the target, the lib, the property, the signature, the expected outcome on
 each evaluator, the user overrides, the isolated `run` command and the plain
 command. The body binds `target`, then the generated modules, and evaluates
 the configuration the way `targets.nix` does, so a reproducer gives the
-same message as the fuzzing run.
+same message as the fuzzing run. With a hint set, the header gains a
+`hints` line with the digest and the sources. Definitions stay concrete,
+and a hint reference reaches `target.hints` through the `target` binding or
+imports the canonical path of its `--hints` file.
 """
 
 from __future__ import annotations
@@ -109,6 +112,7 @@ class Header:
     signature: str
     expected: str
     options: Sequence[tuple[str, str]]
+    hints: str | None = None
 
 
 def render(
@@ -132,6 +136,7 @@ def render(
         f"# signature {one_line(header.signature)}",
         f"# expected  {one_line(header.expected)}",
         f"# options   {options}",
+        *([f"# hints     {header.hints}"] if header.hints is not None else []),
         f"# run       {run_line(header.options)}",
         f"# plain     {PLAIN}",
     ]

@@ -1,6 +1,6 @@
 # Target loading. Every function here returns a normalised target
 #
-#   { name; kind; modules; lib; libSource; specialArgs; class; }
+#   { name; kind; modules; lib; libSource; specialArgs; class; hints; }
 #
 # or throws a message that starts with `errorMarker`, which the Python side
 # reports as a target error.
@@ -26,6 +26,7 @@ let
     "lib"
     "specialArgs"
     "class"
+    "hints"
   ];
 
   typeName = builtins.typeOf;
@@ -67,6 +68,8 @@ let
       fail name "attribute `specialArgs` must be an attrset, got a ${typeName raw.specialArgs}"
     else if !(builtins.isNull (raw.class or null) || builtins.isString raw.class) then
       fail name "attribute `class` must be a string or null, got a ${typeName raw.class}"
+    else if !builtins.isAttrs (raw.hints or { }) then
+      fail name "attribute `hints` must be an attrset, got a ${typeName raw.hints}"
     else
       {
         inherit name kind lib;
@@ -77,6 +80,7 @@ let
         libRoot = if raw ? lib then null else defaultLibRoot;
         specialArgs = raw.specialArgs or { };
         class = raw.class or null;
+        hints = raw.hints or { };
       };
 
   flakeDefaults =

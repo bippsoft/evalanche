@@ -5,8 +5,8 @@ The order and the recognised shapes were measured on CppNix 2.36.0 and Lix
 2.95.4 at nixpkgs `2786a2a`.
 
 `expected-error` is the class of an error that an `expect` hint entry
-matches, checked in place of `eval-error`. Hints are not loaded yet, so
-`classify` does not assign it, and the fuzz loop treats it like `rejected`.
+matches. It is checked in place of `eval-error`, so a match never forms a
+signature, and the fuzz loop treats it like `rejected`.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import enum
 import re
 import signal
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from evalanche.harness import Message, RawResult, strip_ansi
 
@@ -108,13 +108,15 @@ def classify(
     *,
     coverage: Collection[str] = (),
     generated_sources: Collection[str] = (),
+    expect: Callable[[RawResult], bool] | None = None,
 ) -> Outcome:
     """The outcome class of `result`.
 
     `coverage` holds the option paths, as the module system prints them,
     whose missing value is a coverage gap. `generated_sources` holds the
     file names that carry generated Nix text, so that a parse error in one
-    is an internal error.
+    is an internal error. `expect` tells whether an `expect` entry matches
+    an error that would otherwise be `eval-error`.
     """
     text = error_text(result)
 
@@ -138,6 +140,8 @@ def classify(
         gap = COVERAGE_GAP.match(text)
         if gap is not None and gap.group(1) in coverage:
             return Outcome.COVERAGE_GAP
+        if expect is not None and expect(result):
+            return Outcome.EXPECTED_ERROR
         return Outcome.EVAL_ERROR
     return Outcome.CRASH
 

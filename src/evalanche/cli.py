@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from evalanche import __version__, coverage, fuzz, harness, report, strategies, targets
+from evalanche import __version__, coverage, fuzz, harness, hints, report, strategies, targets
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
 from evalanche.signature import VALID_INPUT
 
@@ -175,6 +175,20 @@ def parser() -> argparse.ArgumentParser:
         help="check only this property, repeatable",
     )
 
+    hint_flags = argparse.ArgumentParser(add_help=False)
+    hint_flags.add_argument(
+        "--hints",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="add the hints in a Nix file, repeatable, a later file wins per key",
+    )
+    hint_flags.add_argument(
+        "--no-hints",
+        action="store_true",
+        help="drop the target's own hints, --hints files still apply",
+    )
+
     schema_flags = argparse.ArgumentParser(add_help=False)
     schema_flags.add_argument(
         "--fingerprint-depth",
@@ -199,7 +213,15 @@ def parser() -> argparse.ArgumentParser:
     commands = top.add_subparsers(dest="command", metavar="COMMAND")
     fuzz_parser = commands.add_parser(
         "fuzz",
-        parents=[target_args, evaluator_flags, option_flag, run_flags, schema_flags, json_flag],
+        parents=[
+            target_args,
+            evaluator_flags,
+            option_flag,
+            run_flags,
+            hint_flags,
+            schema_flags,
+            json_flag,
+        ],
         help="fuzz one target",
     )
     fuzz_parser.add_argument(
@@ -215,7 +237,7 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "replay",
-        parents=[evaluator_flags, option_flag, run_flags, json_flag],
+        parents=[evaluator_flags, option_flag, run_flags, hint_flags, json_flag],
         help="replay recorded failures",
     )
     list_parser = commands.add_parser(
@@ -308,6 +330,20 @@ def run_fuzz(args: argparse.Namespace) -> int:
         f"target {loaded.name}: kind {loaded.kind}, lib {describe_lib(loaded)}",
         file=sys.stderr,
     )
+    cppnix = evaluator(args, CPPNIX.name)
+    # Hints are read and checked before the baseline, so a load error
+    # exits 2 first. The checks need the schema, which is otherwise
+    # exported after the baseline.
+    hint_set = hints.read(cppnix, loaded, args.hints, args.no_hints, options)
+    schema = table = None
+    if not hint_set.empty or hint_set.python is not None:
+        schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
+        table = hints.resolve(hint_set, schema, cppnix, loaded, options)
+        print(
+            f"hints: {len(hint_set.entries())} in effect from "
+            f"{', '.join(hint_set.source_labels())}, digest {hint_set.digest[:12]}",
+            file=sys.stderr,
+        )
     baseline = targets.baseline(chosen, loaded, options)
     if not baseline.ok:
         raise targets.TargetError(
@@ -315,13 +351,16 @@ def run_fuzz(args: argparse.Namespace) -> int:
         )
     print(f"baseline evaluation passed\n{baseline.describe()}", file=sys.stderr)
     deadline = None if args.time_budget is None else time.monotonic() + args.time_budget
-    cppnix = evaluator(args, CPPNIX.name)
-    schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
-    entries = coverage.build(strategies.Analysis(schema))
+    if schema is None:
+        schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
+    all_entries = coverage.build(strategies.Analysis(schema))
+    entries, covered = (all_entries, []) if table is None else hints.split_coverage(all_entries, table)
     noun = "option" if len(entries) == 1 else "options"
     print(f"coverage, {len(entries)} {noun} without full strategy", file=sys.stderr)
     for entry in entries:
         print(f"  {entry.line()}", file=sys.stderr)
+    for item in covered:
+        print(f"  covered by hint: {item.line()}", file=sys.stderr)
     blocking = coverage.blocking(entries)
     if args.strict and blocking:
         error("strict", f"{len(blocking)} coverage entries, stopping before the first evaluation")
@@ -344,7 +383,7 @@ def run_fuzz(args: argparse.Namespace) -> int:
         rejection_threshold=args.rejection_threshold,
         seed=args.seed if args.seed is not None else fuzz.new_seed(),
     )
-    fuzzer = fuzz.Fuzzer(loaded, schema, entries, chosen, settings)
+    fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, table=table)
     try:
         run = fuzzer.execute()
     except fuzz.InternalError:
@@ -369,6 +408,8 @@ def run_fuzz(args: argparse.Namespace) -> int:
         max_examples=max_examples,
         assertions=fuzzer.assertions,
         exit=code,
+        hints=None if table is None else hint_set,
+        covered=covered,
     )
     sys.stdout.write(report.render(context, args.json))
     return code

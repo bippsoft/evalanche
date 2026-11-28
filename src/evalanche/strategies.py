@@ -60,6 +60,7 @@ from evalanche.constraints import (
 )
 from evalanche.evaluators import Evaluator
 from evalanche.fixture import FixtureDir
+from evalanche.hint_api import UNDEFINED, Context, clean
 from evalanche.values import (
     Attrs,
     Bool,
@@ -81,6 +82,8 @@ OPAQUE_TYPE = "opaque-type"
 CONSTRAINT_MISMATCH = "constraint-mismatch"
 NO_FINITE_VALUE = "no-finite-value"
 PARTIAL_DEFERRED = "partial-deferred"
+# The kind of a node that a type hint with a replacing field owns.
+HINTED = "hinted"
 
 # Standard types by exported `name`, with the `functor` each must carry.
 STRUCTURAL: dict[str, str] = {
@@ -246,12 +249,18 @@ def enum_values(node: dict) -> tuple[Value, ...]:
 class Analysis:
     """The classification and the finite-value fixed point of one schema."""
 
-    def __init__(self, schema: dict):
+    def __init__(self, schema: dict, replaced: frozenset[str] = frozenset()):
         self.schema = schema
         self.types: dict[str, dict] = schema["types"]
         self.options = tuple(Option.read(o) for o in schema["options"])
         self.freeform: str | None = schema.get("freeformType")
-        self.kinds: dict[str, Kind] = {i: classify(n) for i, n in self.types.items()}
+        # `replaced` holds the nodes a type hint with a replacing field owns.
+        # They get the kind `hinted` and a finite value, and `base_kinds`
+        # keeps their classification.
+        self.base_kinds: dict[str, Kind] = {i: classify(n) for i, n in self.types.items()}
+        self.kinds: dict[str, Kind] = {
+            i: HINTED if i in replaced else k for i, k in self.base_kinds.items()
+        }
         self._sub_options = {
             i: tuple(Option.read(o) for o in n.get("options") or ())
             for i, n in self.types.items()
@@ -456,7 +465,17 @@ def read_store_dir(evaluator: Evaluator) -> str:
 
 
 class Generator:
-    """Strategies for every node of one schema."""
+    """Strategies for every node of one schema.
+
+    `hints` is a `evalanche.hints.HintTable` or None. Path hints need the
+    position of a node, so a strategy is keyed on its node, its depth and
+    its path in placeholder form. The path is tracked only while a path
+    hint lies at or below it, and elsewhere it is None, so a schema without
+    path hints builds one strategy per node and depth as before. `fresh` is
+    False for a node reached through `nullOr`, `either`, `coercedTo`,
+    `unique` or `functionTo`, which add no segment, so a path hint applies
+    once at the outermost node of its path.
+    """
 
     def __init__(
         self,
@@ -467,12 +486,15 @@ class Generator:
         existing_store_paths: Iterable[str] = (),
         bounds: Bounds = Bounds(),
         analysis: Analysis | None = None,
+        hints: Any = None,
     ):
-        self.analysis = analysis or Analysis(schema)
+        self.hints = hints
+        replaced = hints.replaced_types() if hints is not None else frozenset()
+        self.analysis = analysis or Analysis(schema, replaced)
         self.fixture = fixture
         self.store_dir = store_dir
         self.bounds = bounds
-        self._cache: dict[tuple[str, int], st.SearchStrategy[Value]] = {}
+        self._cache: dict[tuple, st.SearchStrategy[Value]] = {}
         nonexistent = _store_path(store_dir, NONEXISTENT_HASH, "x")
         self.store_paths: tuple[str, ...] = (*existing_store_paths, nonexistent)
         self.store_subpaths: tuple[str, ...] = (f"{nonexistent}/bin/x",)
@@ -489,14 +511,38 @@ class Generator:
     def config(self) -> st.SearchStrategy[Attrs]:
         """The definitions of one generated module: the root options under
         the definedness rule and keys for the root freeform type."""
-        return self._options(self.analysis.options, 0, False, self.analysis.freeform)
+        root = self._root()
+        root_hint = self.hints.root() if self.hints is not None else None
+        if root_hint is not None and root_hint.replacing is not None:
+            return self._group_hint(root_hint, root, 0, ()).map(
+                lambda v: Attrs() if v is UNDEFINED else v
+            )
+        return root
 
-    def value(self, type_id: str, depth: int = 0) -> st.SearchStrategy[Value]:
-        """Values of the node `type_id` at nesting depth `depth`."""
+    def _root(self, without_root_hint: bool = False) -> st.SearchStrategy[Attrs]:
+        path = () if self.hints is not None and self.hints.tracks(()) else None
+        keys = None
+        if self.hints is not None and self.hints.root() is not None:
+            keys = self.hints.root().fields.get("keys")
+        return self._options(
+            self.analysis.options, 0, False, self.analysis.freeform, path=path, keys=keys
+        )
+
+    def value(
+        self,
+        type_id: str,
+        depth: int = 0,
+        path: tuple[str, ...] | None = None,
+        fresh: bool = True,
+    ) -> st.SearchStrategy[Value]:
+        """Values of the node `type_id` at nesting depth `depth`, at `path`
+        when a path hint lies at or below it."""
         depth = min(depth, self.bounds.max_depth)
-        key = (type_id, depth)
+        if self.hints is None or not self.hints.tracks(path):
+            path, fresh = None, True
+        key = (type_id, depth, path, fresh)
         if key not in self._cache:
-            self._cache[key] = st.deferred(lambda: self._build(type_id, depth))
+            self._cache[key] = st.deferred(lambda: self._build(type_id, depth, path, fresh))
         return self._cache[key]
 
     # Helpers.
@@ -521,14 +567,142 @@ class Generator:
     def _finite(self, candidates: Iterable[str]) -> list[str]:
         return list(dict.fromkeys(c for c in candidates if self.analysis.finite(c)))
 
-    def _build(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _replaced_at(self, type_id: str, path: tuple[str, ...] | None) -> bool:
+        """Whether a path hint with a replacing field owns the node at
+        `path`, which gives it a value whatever its type."""
+        if self.hints is None or path is None:
+            return False
+        hint = self.hints.path_hint(path)
+        return hint is not None and hint.replacing not in (None, "define")
+
+    def _finite_at(self, type_id: str, path: tuple[str, ...] | None) -> bool:
+        return self.analysis.finite(type_id) or self._replaced_at(type_id, path)
+
+    def _build(
+        self,
+        type_id: str,
+        depth: int,
+        path: tuple[str, ...] | None,
+        fresh: bool,
+        derived: bool = False,
+    ) -> st.SearchStrategy[Value]:
+        effective = None
+        if self.hints is not None and not derived:
+            effective = self.hints.effective(type_id, path if fresh else None)
+        if effective is not None and effective.replacing not in (None, "define"):
+            return self._replacing(effective, type_id, depth, path)
         kind = self.analysis.kinds[type_id]
-        if not self.analysis.finite(type_id):
+        if kind == HINTED:
+            kind = self.analysis.base_kinds[type_id]
+            if isinstance(kind, Gap):
+                return st.nothing()
+        elif not self.analysis.finite(type_id):
             return st.nothing()
         if isinstance(kind, Constraint):
-            return self._constraint(type_id, kind, depth)
-        builder: Callable[[str, int], st.SearchStrategy[Value]] = getattr(self, f"_t_{kind}")
-        return builder(type_id, depth)
+            strategy = self._constraint(type_id, kind, depth, path)
+        else:
+            builder: Callable[..., st.SearchStrategy[Value]] = getattr(self, f"_t_{kind}")
+            strategy = builder(type_id, depth, path)
+        if effective is not None and effective.edges:
+            strategy = self._edges(effective.edges, strategy)
+        return strategy
+
+    # Hints.
+
+    def _replacing(self, effective, type_id: str, depth: int, path) -> st.SearchStrategy[Value]:
+        hint = effective.owner
+        match effective.replacing:
+            case "value":
+                return st.just(hint.fields["value"])
+            case "oneOf":
+                return st.sampled_from(hint.fields["oneOf"])
+            case "range":
+                lo, hi = hint.fields["range"]
+                if isinstance(lo, int) and isinstance(hi, int):
+                    base = st.integers(lo, hi).map(Int)
+                else:
+                    base = self._floats(float(lo), float(hi))
+                return self._edges(effective.edges, base)
+            case "python":
+                return self._python(
+                    hint,
+                    path,
+                    type_id,
+                    lambda: self._build(type_id, depth, path, True, derived=True),
+                    lambda name: self._child(type_id, depth, name),
+                )
+        raise TypeError(f"no strategy for the replacing field {effective.replacing!r}")
+
+    def _python(self, hint, path, type_id, derived, child) -> st.SearchStrategy[Value]:
+        from evalanche.coverage import show_path
+
+        shown = show_path(path) if path is not None else hint.key
+        context = Context(
+            path=shown,
+            type=None if type_id is None else self.analysis.node(type_id),
+            type_id=type_id,
+            derived=st.deferred(derived),
+            invalid=None,
+            _child=child,
+        )
+        strategy = self.hints.function(hint.fields["python"])(context)
+        if not isinstance(strategy, st.SearchStrategy):
+            raise TypeError(
+                f"the Python hint `{hint.fields['python']}` at {shown or '\"\"'} returned "
+                f"{strategy!r}, which is not a strategy"
+            )
+        return strategy.map(lambda v: clean(v, shown or '""'))
+
+    def _child(self, type_id: str, depth: int, name: str) -> st.SearchStrategy[Value]:
+        from evalanche.hints import Group, Node, Resolver
+        from evalanche.signature import parse_option
+
+        found = Resolver(self.analysis).relative(type_id, parse_option(name))
+        return self._position(found, depth, name)
+
+    def _position(self, found, depth: int, name: str) -> st.SearchStrategy[Value]:
+        from evalanche.hints import Group
+
+        if not found:
+            raise KeyError(f"no child `{name}`")
+        pos = found[0]
+        if isinstance(pos, Group):
+            return self._group(pos.options, pos.rel, depth + 1)
+        return self.value(pos.type_id, depth + 1)
+
+    def _group(
+        self, options: tuple[Option, ...], rel: tuple[str, ...], depth: int
+    ) -> st.SearchStrategy[Attrs]:
+        """The definitions below `rel` in an option list, as an attrset
+        relative to `rel`."""
+        inner = tuple(
+            dataclasses.replace(o, path=o.path[len(rel) :])
+            for o in options
+            if o.path[: len(rel)] == rel and len(o.path) > len(rel)
+        )
+        return self._options(inner, depth, self._at_cap(depth), None)
+
+    def _group_hint(self, hint, derived, depth: int, path, options=(), rel=()):
+        """The strategy of a replacing hint at an attrset of options."""
+        match hint.replacing:
+            case "value":
+                return st.just(hint.fields["value"])
+            case "oneOf":
+                return st.sampled_from(hint.fields["oneOf"])
+            case "python":
+                from evalanche.hints import Group, Resolver
+                from evalanche.signature import parse_option
+
+                group = Group(tuple(options), rel, None, ())
+                if path == ():
+                    group = Group(self.analysis.options, (), self.analysis.freeform, ())
+
+                def child(name: str):
+                    found = Resolver(self.analysis).within(group, parse_option(name))
+                    return self._position(found, depth - 1, name)
+
+                return self._python(hint, path, None, lambda: derived, child)
+        raise TypeError(f"no strategy for the replacing field {hint.replacing!r}")
 
     # Scalars.
 
@@ -589,7 +763,9 @@ class Generator:
             shell_path=st.sampled_from(SHELL_PATHS) if shell else st.none(),
         )
 
-    def _constraint(self, type_id: str, c: Constraint, depth: int) -> st.SearchStrategy[Value]:
+    def _constraint(
+        self, type_id: str, c: Constraint, depth: int, path=None
+    ) -> st.SearchStrategy[Value]:
         rule = c.strategy
         match rule:
             case IntRange(lo, hi):
@@ -605,12 +781,20 @@ class Generator:
             case Paths():
                 return self._paths(rule)
             case NonEmptyList(element, min_size, max_size):
+                sub = _sub(path, "*")
+                _, size = self._adjust(type_id, path)
+                if size is not None:
+                    min_size, max_size = max(size[0], min_size), max(size[1], min_size)
                 if self._at_cap(depth):
                     # One element at its own smallest value, and the cap
                     # rule applies again inside the element.
-                    return st.tuples(self.value(element, depth)).map(List)
-                sizes = st.integers(min_size, min(max_size, self.bounds.max_size))
-                child = self.value(element, depth + 1)
+                    return st.lists(
+                        self.value(element, depth, sub), min_size=min_size, max_size=min_size
+                    ).map(lambda xs: List(tuple(xs)))
+                if size is None:
+                    max_size = min(max_size, self.bounds.max_size)
+                sizes = st.integers(min_size, max_size)
+                child = self.value(element, depth + 1, sub)
                 return sizes.flatmap(
                     lambda n: st.lists(child, min_size=n, max_size=n).map(lambda xs: List(tuple(xs)))
                 )
@@ -622,34 +806,34 @@ class Generator:
                 )
         raise TypeError(f"no strategy for {rule!r}")
 
-    def _t_bool(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_bool(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return st.booleans().map(Bool)
 
     _t_boolByOr = _t_bool
 
-    def _t_int(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_int(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._ints(INT_MIN, INT_MAX, INT_EDGES)
 
-    def _t_float(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_float(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._edges((Float(e) for e in FLOAT_EDGES), self._floats())
 
-    def _t_str(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_str(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._strings(Strings())
 
     _t_separatedString = _t_str
 
-    def _t_strMatching(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_strMatching(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         pattern = self.analysis.node(type_id)["payload"]["pattern"]
         return self._strings(Strings(pattern=pattern), edges=False)
 
-    def _t_enum(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_enum(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return st.sampled_from(enum_values(self.analysis.node(type_id)))
 
-    def _t_path(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_path(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         payload = self.analysis.node(type_id).get("payload") or {}
         return self._paths(Paths(payload.get("absolute"), payload.get("inStore")))
 
-    def _t_package(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_package(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         store = st.sampled_from(tuple(Str(p) for p in self.store_paths))
         return st.sampled_from((False,) * 7 + (True,)).flatmap(
             lambda pick: store if pick else self._stubs(shell=False)
@@ -680,24 +864,43 @@ class Generator:
         lists = self._list_of(lambda d: self._data(d, lambdas), depth)
         return st.one_of(*leaves, lists, attrs)
 
-    def _t_anything(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_anything(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._data(depth, lambdas=False)
 
-    def _t_attrs(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_attrs(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._data(depth, lambdas=False, top_attrs=True)
 
-    def _t_raw(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_raw(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         return self._data(depth, lambdas=True)
 
     _t_unspecified = _t_raw
 
     # Containers.
 
-    def _list_of(self, element: Callable[[int], st.SearchStrategy], depth: int):
+    def _adjust(self, type_id: str, path) -> tuple:
+        """`keys` and `size` from the hints at a container node."""
+        if self.hints is None:
+            return None, None
+        return self.hints.adjust(type_id, path)
+
+    def _size_strategy(self, size: tuple[int, int] | None) -> st.SearchStrategy[int]:
+        return self._sizes if size is None else st.integers(size[0], size[1])
+
+    def _list_of(
+        self,
+        element: Callable[[int], st.SearchStrategy],
+        depth: int,
+        size: tuple[int, int] | None = None,
+    ):
         if self._at_cap(depth):
-            return st.just(List())
+            if size is None or size[0] == 0:
+                return st.just(List())
+            child = element(depth)
+            return st.lists(child, min_size=size[0], max_size=size[0]).map(
+                lambda xs: List(tuple(xs))
+            )
         child = element(depth + 1)
-        return self._sizes.flatmap(
+        return self._size_strategy(size).flatmap(
             lambda n: st.lists(child, min_size=n, max_size=n).map(lambda xs: List(tuple(xs)))
         )
 
@@ -706,93 +909,133 @@ class Generator:
         element: Callable[[int], st.SearchStrategy],
         depth: int,
         reserved: frozenset[str] = frozenset(),
+        keys: tuple[str, ...] | None = None,
+        size: tuple[int, int] | None = None,
     ):
+        if keys is not None:
+            pool = tuple(k for k in keys if k not in reserved)
+            names = st.sampled_from(pool) if pool else st.nothing()
+            cap = len(pool)
+        else:
+            names = self.names.filter(lambda n: n not in reserved) if reserved else self.names
+            cap = None
         if self._at_cap(depth):
-            return st.just(Attrs())
-        child = element(depth + 1)
-        names = self.names.filter(lambda n: n not in reserved) if reserved else self.names
+            if size is None or size[0] == 0:
+                return st.just(Attrs())
+            child = element(depth)
+            sizes = st.just(size[0])
+        else:
+            child = element(depth + 1)
+            sizes = self._size_strategy(size)
+        if cap is not None:
+            sizes = sizes.map(lambda n: min(n, cap))
 
         def build(n: int):
-            keys = st.lists(names, min_size=n, max_size=n, unique=True)
-            return keys.flatmap(
+            ks = st.lists(names, min_size=n, max_size=n, unique=True)
+            return ks.flatmap(
                 lambda ks: st.tuples(*(child for _ in ks)).map(
                     lambda vs: Attrs(tuple(zip(ks, vs, strict=True)))
                 )
             )
 
-        return self._sizes.flatmap(build)
+        return sizes.flatmap(build)
 
-    def _element(self, type_id: str) -> Callable[[int], st.SearchStrategy]:
-        return lambda d: self.value(type_id, d)
+    def _element(self, type_id: str, path=None) -> Callable[[int], st.SearchStrategy]:
+        return lambda d: self.value(type_id, d, path)
 
-    def _t_listOf(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_listOf(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         element = self.analysis.nested(type_id, "elemType")
-        if not self.analysis.finite(element):
+        sub = _sub(path, "*")
+        if not self._finite_at(element, sub):
             return st.just(List())
-        return self._list_of(self._element(element), depth)
+        _, size = self._adjust(type_id, path)
+        return self._list_of(self._element(element, sub), depth, size)
 
-    def _t_attrsOf(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _placeholder(self, type_id: str) -> str:
+        payload = self.analysis.node(type_id).get("payload") or {}
+        return f"<{payload.get('placeholder') or 'name'}>"
+
+    def _t_attrsOf(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         element = self.analysis.nested(type_id, "elemType")
-        if not self.analysis.finite(element):
+        sub = _sub(path, self._placeholder(type_id))
+        if not self._finite_at(element, sub):
             return st.just(Attrs())
-        return self._attrs_of(self._element(element), depth, self._reserved(type_id))
+        keys, size = self._adjust(type_id, path)
+        return self._attrs_of(
+            self._element(element, sub), depth, self._reserved(type_id), keys, size
+        )
 
     _t_lazyAttrsOf = _t_attrsOf
 
-    def _t_attrListOf(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_attrListOf(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         """A list of 0 to 4 single-key attrsets. The keys come from the
         attribute-name strategy and need not differ, since the type keeps
         every entry in order."""
         element = self.analysis.nested(type_id, "elemType")
-        if not self.analysis.finite(element):
+        sub = _sub(path, "*", "<name>")
+        if not self._finite_at(element, sub):
             return st.just(List())
-        child = self.value(element, depth + 1)
-        entry = st.tuples(self.names, child).map(lambda kv: Attrs((kv,)))
-        return self._list_of(lambda d: entry, depth)
+        keys, size = self._adjust(type_id, path)
+        child = self.value(element, depth + 1, sub)
+        names = self.names if keys is None else st.sampled_from(keys)
+        entry = st.tuples(names, child).map(lambda kv: Attrs((kv,)))
+        return self._list_of(lambda d: entry, depth, size)
 
     def _reserved(self, type_id: str) -> frozenset[str]:
         return COERCED_NAMES if type_id in self.analysis.coerced_attrs else frozenset()
 
-    def _t_nullOr(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_nullOr(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         inner = self.analysis.nested(type_id, "elemType")
         if self._at_cap(depth) or not self.analysis.finite(inner):
             return st.just(Null())
-        return _weighted(self.bounds.null, st.just(Null()), self.value(inner, depth))
+        return _weighted(self.bounds.null, st.just(Null()), self.value(inner, depth, path, False))
 
-    def _pick(self, type_id: str, candidates: Iterable[str], depth: int):
+    def _pick(self, type_id: str, candidates: Iterable[str], depth: int, path=None):
         """One of `candidates` uniformly, keeping those with a finite value
         and, at the cap, those of a lower rank."""
         kept = self._finite(candidates)
         if self._at_cap(depth):
             kept = self._lower(type_id, kept)
-        return st.one_of(*(self.value(c, depth) for c in kept))
+        return st.one_of(*(self.value(c, depth, path, False) for c in kept))
 
-    def _t_either(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
-        return self._pick(type_id, self.analysis.branches(type_id), depth)
+    def _t_either(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
+        return self._pick(type_id, self.analysis.branches(type_id), depth, path)
 
-    def _t_coercedTo(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_coercedTo(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         # The coercion function is not exported, so half the values come
         # from each side.
         sides = (self.analysis.nested(type_id, e) for e in ("coercedType", "finalType"))
-        return self._pick(type_id, sides, depth)
+        return self._pick(type_id, sides, depth, path)
 
-    def _t_unique(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
-        return self.value(self.analysis.nested(type_id, "elemType"), depth)
+    def _t_unique(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
+        return self.value(self.analysis.nested(type_id, "elemType"), depth, path, False)
 
-    def _t_functionTo(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
-        body = self.value(self.analysis.nested(type_id, "elemType"), depth)
+    def _t_functionTo(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
+        body = self.value(self.analysis.nested(type_id, "elemType"), depth, path, False)
         if self._at_cap(depth):
             return body.map(Lambda)
         switch = st.tuples(body, body).map(lambda ab: Lambda(ab[1], if_null=ab[0]))
         return _weighted((3, 4), body.map(Lambda), switch)
 
-    def _t_submodule(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_submodule(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         node = self.analysis.node(type_id)
         freeform = self.analysis.nested(type_id, "freeformType")
         at_cap = self._at_cap(depth)
         child_depth = depth if at_cap else depth + 1
+        keys = size = None
+        if freeform is not None:
+            keys, size = self._adjust(type_id, path)
+            if keys is None and size is None:
+                keys, size = self._adjust(freeform, None)
         options = self._options(
-            self.analysis.sub_options(type_id), child_depth, at_cap, freeform, self._reserved(type_id)
+            self.analysis.sub_options(type_id),
+            child_depth,
+            at_cap,
+            freeform,
+            self._reserved(type_id),
+            path=path,
+            keys=keys,
+            size=size,
         )
         if (node.get("payload") or {}).get("shorthandOnlyDefinesConfig") is False:
             # Without the shorthand an attrset is a module, so the values go
@@ -800,24 +1043,32 @@ class Generator:
             return options.map(lambda a: Attrs((("config", a),)))
         return options
 
-    def _t_attrTag(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_attrTag(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         at_cap = self._at_cap(depth)
         child_depth = depth if at_cap else depth + 1
-        tags = [o for o in self.analysis.sub_options(type_id) if self.analysis.finite(o.type)]
+        tags = [
+            o
+            for o in self.analysis.sub_options(type_id)
+            if self._finite_at(o.type, _sub(path, *o.path))
+        ]
         if at_cap:
             lower = set(self._lower(type_id, (o.type for o in tags)))
             tags = [o for o in tags if o.type in lower]
         return st.one_of(
             *(
-                self.value(o.type, child_depth).map(lambda v, o=o: Attrs(((o.path[0], v),)))
+                self.value(o.type, child_depth, _sub(path, *o.path)).map(
+                    lambda v, o=o: Attrs(((o.path[0], v),))
+                )
                 for o in tags
             )
         )
 
-    def _t_deferredModule(self, type_id: str, depth: int) -> st.SearchStrategy[Value]:
+    def _t_deferredModule(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         if self._at_cap(depth):
             return st.just(Attrs())
-        static = self._options(self.analysis.sub_options(type_id), depth + 1, False, None)
+        static = self._options(
+            self.analysis.sub_options(type_id), depth + 1, False, None, path=path
+        )
         # A deferred module is a module, so its definitions go under
         # `config` and an option named `imports` stays an option.
         return st.one_of(st.just(Attrs()), static.map(lambda a: Attrs((("config", a),))))
@@ -829,19 +1080,37 @@ class Generator:
         at_cap: bool,
         freeform: str | None,
         reserved: frozenset[str] = frozenset(),
+        path: tuple[str, ...] | None = None,
+        keys: tuple[str, ...] | None = None,
+        size: tuple[int, int] | None = None,
     ) -> st.SearchStrategy[Attrs]:
         """Definitions for a set of options. An option with a default is left
         undefined at the weight in `Bounds.undefined`, one without is always
         defined, and a `readOnly` option never is. At the cap only options
         without a default are defined. An option whose type has no finite
-        value is left undefined."""
+        value is left undefined.
+
+        A `define` hint changes the rule for its option. An attrset of
+        options with a replacing hint, such as `services.greeter`, is drawn
+        by that hint as one value."""
+        groups = self.hints.groups(path, options) if self.hints is not None else []
         plan = []
         for o in options:
-            if o.read_only or not self.analysis.finite(o.type):
+            if o.read_only or any(o.path[: len(rel)] == rel for rel, _ in groups):
                 continue
-            if at_cap and o.has_default:
+            here = _sub(path, *o.path)
+            hint = self.hints.path_hint(here) if self.hints is not None else None
+            define = hint.define if hint is not None else None
+            if define == "never" or not self._finite_at(o.type, here):
                 continue
-            plan.append((o, self.value(o.type, depth)))
+            if at_cap and o.has_default and define != "always":
+                continue
+            always = define == "always" or not o.has_default
+            plan.append((o, self.value(o.type, depth, here), always))
+        for rel, hint in groups:
+            derived = self._group(options, rel, depth)
+            strategy = self._group_hint(hint, derived, depth, _sub(path, *rel), options, rel)
+            plan.append((Option(rel, "", True, False), strategy, True))
         reserved = reserved | {"_module", *(o.path[0] for o in options)}
         extras = None
         if freeform is not None and not at_cap:
@@ -851,21 +1120,31 @@ class Generator:
             ):
                 # The freeform keys sit at the same level as the options,
                 # so they take the depth the options get.
-                extras = self._attrs_of(self._element(element), depth - 1, reserved)
+                sub = _sub(path, self._placeholder(freeform))
+                extras = self._attrs_of(
+                    self._element(element, sub), depth - 1, reserved, keys, size
+                )
 
         @st.composite
         def draw(draw_) -> Attrs:
             tree: dict[str, Any] = {}
-            for o, strategy in plan:
-                if o.has_default and not draw_(self._defined):
+            for o, strategy, always in plan:
+                if not always and not draw_(self._defined):
                     continue
-                _set_path(tree, o.path, draw_(strategy))
+                value = draw_(strategy)
+                if value is UNDEFINED:
+                    continue
+                _set_path(tree, o.path, value)
             if extras is not None:
                 for name, value in draw_(extras).items:
                     tree[name] = value
             return _to_attrs(tree)
 
         return draw()
+
+
+def _sub(path: tuple[str, ...] | None, *segments: str) -> tuple[str, ...] | None:
+    return None if path is None else (*path, *segments)
 
 
 def _set_path(tree: dict, path: tuple[str, ...], value: Value) -> None:

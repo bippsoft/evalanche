@@ -67,6 +67,8 @@ class Entry:
     reason: str
     consequence: str
     note: str | None = None
+    # The schema id of the node, which type hints match on.
+    type_id: str | None = None
 
     def to_json(self) -> dict:
         return {
@@ -134,6 +136,7 @@ def build(analysis: Analysis) -> list[Entry]:
                 reason=reason,
                 consequence=consequence,
                 note=note,
+                type_id=type_id,
             )
         )
 

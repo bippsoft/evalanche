@@ -90,9 +90,10 @@ its smallest example so far and is marked `not fully shrunk`.
 ## Outcomes in the loop
 
 `success`, `rejected`, `assertion-failed`, `coverage-gap` and
-`expected-error` are expected and never form a signature. `classify` does
-not assign `expected-error` until hints land in #43, and the loop treats it
-like `rejected`. `internal-error` stops the run with exit 2 and prints the
+`expected-error` are expected and never form a signature. `classify` assigns
+`expected-error` when an `expect` hint entry matches an error that would
+otherwise be `eval-error`, and the loop treats it like `rejected`.
+`docs/hints.md` describes the entries. `internal-error` stops the run with exit 2 and prints the
 generated module that caused it. Every other class forms a signature.
 
 The coverage paths passed to `classify` are the entries whose consequence is

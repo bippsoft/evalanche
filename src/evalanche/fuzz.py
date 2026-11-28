@@ -23,6 +23,11 @@ generation stops, an evaluation it cut short is discarded, and every
 signature reports its smallest example so far. Each shrunk example then runs
 once under Lix, and a different class there records a `differential`
 signature.
+
+With a hint set, the generator reads the resolved `HintTable`, and an error
+that an `expect` entry matches is `expected-error`. Each entry counts its
+matches alone, and one above the rejection threshold gets a
+`high-rejection` coverage entry.
 """
 
 from __future__ import annotations
@@ -43,7 +48,7 @@ from pathlib import Path
 from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.database import InMemoryExampleDatabase
 
-from evalanche import coverage, harness, targets
+from evalanche import coverage, harness, hints, targets
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
 from evalanche.outcome import (
@@ -182,6 +187,7 @@ class RunResult:
     failures: list[Failure]
     high_rejection: list[coverage.Entry]
     seed: int
+    unused_expect: list[hints.Expect] = field(default_factory=list)
 
 
 @dataclass
@@ -225,6 +231,7 @@ class Fuzzer:
         run: Settings,
         *,
         progress: Callable[[str], None] | None = None,
+        table: hints.HintTable | None = None,
     ):
         self.loaded = loaded
         self.run = run
@@ -241,6 +248,7 @@ class Fuzzer:
                 options=[o for o in schema["options"] if o["path"] not in CHECK_INPUTS],
             )
         self.analysis = Analysis(schema)
+        self.table = table
         self.placeholders = Placeholders(self.analysis)
         self.workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-run-")))
         self.fixture = FixtureDir.create(self.workdir)
@@ -251,7 +259,8 @@ class Fuzzer:
             self.fixture,
             store_dir=self.store_dir,
             existing_store_paths=() if store_path is None else (store_path,),
-            analysis=self.analysis,
+            analysis=self.analysis if table is None else None,
+            hints=table,
         )
         self.signer = Signer(
             Roots(loaded.root, loaded.lib_root),
@@ -260,6 +269,9 @@ class Fuzzer:
             str(self.fixture.root),
         )
         self.gaps = _GapPaths(entries, self.placeholders)
+        self.expect = hints.ExpectMatcher(
+            table.hints.expect if table is not None else (), self.signer, self.placeholders
+        )
 
         self.cache: dict[str, Evaluated] = {}
         self.candidates: dict[str, Candidate] = {}
@@ -315,7 +327,12 @@ class Fuzzer:
         return limit, False
 
     def classify(self, candidate: Candidate, result: harness.RawResult) -> Outcome:
-        return classify(result, coverage=self.gaps, generated_sources=(candidate.path,))
+        return classify(
+            result,
+            coverage=self.gaps,
+            generated_sources=(candidate.path,),
+            expect=self.expect if self.expect.entries else None,
+        )
 
     def evaluate_one(self, evaluator: Evaluator, candidate: Candidate) -> Evaluated | None:
         """One evaluation alone, or None when the budget is spent or cut it
@@ -447,6 +464,8 @@ class Fuzzer:
     def record(self, candidate: Candidate, evaluated: Evaluated) -> None:
         """Count the candidate toward the rejection rates."""
         outcome = evaluated.outcome
+        if outcome is Outcome.EXPECTED_ERROR:
+            self.expect.count(evaluated.result)
         defined = self.placeholders.defined(candidate.config)
         concrete = _refused_option(evaluated.result) if outcome in REFUSED else None
         refused = self.placeholders.option(concrete)
@@ -549,6 +568,20 @@ class Fuzzer:
                         note=None if rate.value is None else f"refused {rate.value}",
                     )
                 )
+        if self.examples >= REJECTION_MINIMUM:
+            for entry, count in zip(self.expect.entries, self.expect.counts, strict=True):
+                if count / self.examples > threshold:
+                    entries.append(
+                        coverage.Entry(
+                            path=entry.option or "expect",
+                            name="expect",
+                            functor=None,
+                            description=None,
+                            reason=coverage.HIGH_REJECTION,
+                            consequence=_rate(count, self.examples),
+                            note=f"expect {entry.label()}",
+                        )
+                    )
         if self.reached_assertions >= REJECTION_MINIMUM:
             for message, rate in self.assertion_rates.items():
                 if rate.refused / self.reached_assertions > threshold:
@@ -610,6 +643,7 @@ class Fuzzer:
             failures=failures,
             high_rejection=self.high_rejection(),
             seed=seed,
+            unused_expect=self.expect.unused(),
         )
 
     def unchecked(self) -> list[Failure]:

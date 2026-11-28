@@ -13,7 +13,8 @@ from #23, and the code is split across four modules.
 ## Value tree and printer
 
 A generated value is a tree of `Null`, `Bool`, `Int`, `Float`, `Str`,
-`PathLiteral`, `List`, `Attrs`, `Lambda` and `StubDerivation` nodes, and
+`PathLiteral`, `List`, `Attrs`, `Lambda`, `StubDerivation`, `HintRef` and
+`NixText` nodes, and
 `to_nix` renders it as Nix text. Values never travel as JSON, since JSON has no
 path, function or derivation. The same text appears in a fuzzing run and in a
 reproducer, so it has to be readable as well as exact.
@@ -31,11 +32,19 @@ reproducer, so it has to be readable as well as exact.
   path never shares a prefix with a `name = { ... };` binding. Names that are
   not identifiers, and the keywords, are quoted.
 - **Path literals** print as `(/. + "<path>")`, which survives spaces.
+- **Hint references** print as an index into their hint set, such as
+  `target.hints.options."services.greeter.package".value`, with a list index
+  written as `builtins.elemAt`. A reference into a `--hints` file starts from
+  an `import` of the file's canonical path.
+- **Nix text** from a `{ nix = "<text>"; }` hint value prints verbatim in
+  parentheses.
 
 A generated module is
 `{ ... }: { _file = "<evalanche-generated-N>"; config = { ... }; }`, a function
-of its module arguments so that hint values in #43 can read `pkgs` and
-`config`. Putting the definitions under `config` keeps an option named
+of its module arguments. When a value holds Nix text the module is written
+`{ config, lib, pkgs, ... }:` so that the text can read them. Module
+arguments are passed lazily, so a target without `pkgs` fails only when the
+text uses it. Putting the definitions under `config` keeps an option named
 `imports` or `options` an option. A generated file holds `target: <module>`,
 and the evaluation applies it to the target, so every generated text is
 evaluated where `target` is bound. `write_modules` writes the files of one

@@ -1,0 +1,181 @@
+# Hints
+
+Hints change how values are generated or classified for an option path or a
+type. The design is settled in #19 and built in #43. The code lives in
+`src/evalanche/hints.nix`, which reads hint sets, `src/evalanche/hints.py`,
+which merges, resolves and checks them, and `src/evalanche/hint_api.py`,
+which a hint set's Python file imports.
+
+## Sources
+
+A target attrset may hold `hints`, and each `--hints FILE` names a Nix file
+that evaluates to an attrset of the same shape. The sources merge in order,
+the target first and the files in the order given. A later source wins per
+key of `options` and `types`, `expect` entries add up, and the last `python`
+file wins. `--no-hints` drops the target's own hints, and `--hints` files
+still apply. Both flags exist on `fuzz` and `replay`, and `replay` is not
+built yet.
+
+```nix
+hints = {
+  options = {
+    "services.greeter.port" = { range = [ 1 1024 ]; edges = [ 80 443 ]; };
+    "services.greeter.hosts".oneOf = [ [ "a" ] [ "b" "c" ] ];
+    "services.greeter.package".value = { nix = "pkgs.hello"; };
+    "services.greeter.legacyName".define = "never";
+    "users.users" = { keys = [ "root" "alice" ]; size = [ 1 2 ]; };
+    "services.pair".python = "pair";
+  };
+  types = {
+    intBetween.range = [ 1 10 ];
+    myMergeType = { python = "my_merge_type"; orderIndependent = true; };
+  };
+  expect = [
+    {
+      message = "services\\.greeter: hosts must not be empty";
+      option = "services.greeter.rendered";
+      at = "greeter.nix";
+    }
+  ];
+  python = ./hints.py;
+};
+```
+
+`tests/fixtures/hints/targets.nix` holds a target with every field kind.
+
+## Reading
+
+`hints.nix` rebuilds every hint value as a tagged node before it reaches
+JSON, since `builtins.toJSON` turns a derivation into its store path string,
+copies a path literal into the store, coerces an attrset through `outPath` or
+`__toString`, and fails on a function. These facts hold on CppNix 2.36.0 and
+Lix 2.95.4, and `tests/test_hints.py` checks them on both.
+
+- `null`, bool, int, float, string, list and plain attrset become value-tree
+  literals.
+- A path becomes a path literal, read through `toString` so it is not copied.
+- A derivation, a function, a string with context, or an attrset with
+  `outPath`, `__toString` or `__functor` becomes a hint reference. It prints
+  as an index into its source, so the exact Nix value is used.
+- `{ nix = "<text>"; }` is Nix text that the printer emits verbatim inside the
+  generated module, where `config`, `lib` and `pkgs` are bound.
+
+## Keys
+
+A path key is an option path with the schema placeholders, exactly as the
+coverage list prints it, such as `users.users.<name>.shell` or `foo.*.bar`.
+`nullOr`, `either`, `coercedTo`, `unique` and `functionTo` add no segment, and
+an `attrTag` tag is a concrete segment. The root is `""`. A concrete name at a
+`<name>` position is a load error, and `keys` controls the names instead.
+
+A path key may stop at an option, at a type node below one, or at an attrset of
+options that is not a type node, such as `services.greeter` or the root. Such
+an attrset takes only `value`, `oneOf` and `python`, and the root also takes
+`keys` for a root freeform type.
+
+A type key is a type `name`, such as `intBetween`, or a schema id, such as
+`intBetween-a5192a525c7f`. An id names one exact node.
+
+A path hint beats an id hint, and an id hint beats a `name` hint. The first
+replacing field in that order owns the node, and hints of lower precedence
+are beaten. `edges` from the hints above the owner stack, and `keys`, `size`
+and `define` come from the first hint that sets them. A path hint applies at
+the outermost node of its path. `keys` and `size` apply at the first container
+node at the path.
+
+## Fields
+
+| Field | Kind | Meaning |
+|---|---|---|
+| `value` | replacing | always this value |
+| `oneOf` | replacing | one of these values, shrinking toward the first |
+| `range` | replacing | `[ lo hi ]` for ints and floats, both inclusive, shrinking toward the bound nearest 0 |
+| `python` | replacing | a function in the Python file |
+| `define = "never"` | replacing | never define the option |
+| `edges` | adding | extra edge values, drawn 1 in 4 |
+| `keys` | adding | the key pool for an `attrsOf` or freeform node |
+| `size` | adding | `[ min max ]` element count for a list or attrset |
+| `define = "always"` | adding | turns off the 1 in 3 undefined draw |
+| `orderIndependent` | flag | declares a custom type order-independent for `merge.permute` |
+
+A replacing field owns its node and everything below it, so a type with a
+replacing type hint gets a value even when the generator does not know it.
+`HintTable.order_independent` exposes the flag for the `merge` property in
+#42. Invalid mode is not built, so the `range` near misses `lo-1` and `hi+1`
+are not drawn yet.
+
+## Load checks
+
+Each check is a target error with exit `2`, raised before the baseline. With
+hints present the schema is exported before the baseline as well.
+
+- A path, type name or id that matches nothing, named with the nearest
+  existing path or type.
+- A hint below a replacing hint, by path or through a type with a replacing
+  type hint.
+- More than one replacing field, `edges` with a replacing field other than
+  `range`, or `keys` or `size` with `value` or `define = "never"`, within one
+  hint or across the hints that meet at a node.
+- An unknown field, or a field of the wrong shape.
+- A `value`, `oneOf`, `edges` or `range` literal that fails the type's `check`,
+  evaluated once per literal with `tryEval`. A literal holding Nix text is
+  skipped, since the text reads module arguments.
+- `orderIndependent` on a standard `lib.types` type. Only a node the generator
+  reports as `unknown-type` counts as custom.
+- `define` on anything other than an option, or `define = "always"` on a
+  `readOnly` option.
+- `keys` on a node without an attrset or freeform, or `size` on a node without
+  a list or attrset.
+- A `python` name that the Python file does not define, or a `python` field
+  without a Python file.
+- An `expect` entry whose `option` matches no option path.
+
+## Python hints
+
+A function takes a `Context` and returns a Hypothesis strategy for the value
+tree at its node.
+
+- `ctx.child(name)`: the strategy a child would get, derived or hinted by a
+  type hint. `name` is a relative path in placeholder form. An option child
+  always draws a value.
+- `ctx.derived`: the strategy the node would get without the hint.
+- `ctx.path`, `ctx.type` and `ctx.type_id`: the node's path, its schema node
+  and its id. The last two are None at an attrset of options.
+- `ctx.invalid`: always None until invalid mode is built.
+- `lit`, `attrs` and `UNDEFINED` from `evalanche.hint_api` wrap plain data,
+  build an attrset, and leave an option undefined.
+
+Interdependent options are drawn by one hint at their common ancestor, as
+`tests/fixtures/hints/hints.py` does for `services.pair`.
+
+## Expected errors
+
+An `expect` entry turns a deliberate `throw`, `abort` or `assert` into the
+class `expected-error`, which is checked in place of `eval-error`.
+
+- `message` is a full regex over the normalised message from #14, so a quoted
+  token reads `<name>` and a number `<int>`.
+- `option` is a path in placeholder form, matched against the innermost
+  `while evaluating the option` frame.
+- `at` is a file relative to the target root, matched against the innermost
+  target frame.
+
+Each entry counts its matches over the run's examples, and one above the
+rejection threshold gets a `high-rejection` coverage entry. An entry that
+never matched is listed under `unused expect`.
+
+## Records
+
+- **Report**: the header lists the digest, the sources, the Python file and
+  each hint with its kind, key, fields and source. Coverage entries a
+  replacing hint covers move to `covered by hint`. The JSON report gains a
+  `hints` field with the same data, `coveredByHint`, `unusedExpect` and an
+  empty `outsideSelection` until option selection lands in #26.
+- **Digest**: sha256 over the canonical JSON of the declarative hints and the
+  bytes of the Python file.
+- **Signatures**: hints are never signature components.
+- **Reproducer**: definitions stay concrete. The header gains a `hints` line,
+  and a hint reference reaches `target.hints` through the `target` binding or
+  imports its `--hints` file by canonical path.
+- **Corpus and replay**: neither is built, so the corpus fields and the replay
+  behaviour from #19 wait for #20.

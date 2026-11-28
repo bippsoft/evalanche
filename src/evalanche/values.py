@@ -135,8 +135,39 @@ class StubDerivation:
     shell_path: str | None = None
 
 
+@dataclass(frozen=True)
+class HintRef:
+    """A value in a hint set that is used as the exact Nix value, such as a
+    derivation or a function. `base` is the Nix expression of the hint set,
+    `target.hints` or an `import` of a `--hints` file, and `index` the
+    attribute names and list indexes down to the value."""
+
+    base: str
+    index: tuple[str | int, ...]
+
+
+@dataclass(frozen=True)
+class NixText:
+    """Nix text from a `{ nix = "<text>"; }` hint value, printed verbatim.
+    It is evaluated inside the generated module, where the module arguments
+    `config`, `lib` and `pkgs` are bound."""
+
+    text: str
+
+
 Value = (
-    Null | Bool | Int | Float | Str | PathLiteral | List | Attrs | Lambda | StubDerivation
+    Null
+    | Bool
+    | Int
+    | Float
+    | Str
+    | PathLiteral
+    | List
+    | Attrs
+    | Lambda
+    | StubDerivation
+    | HintRef
+    | NixText
 )
 
 
@@ -196,8 +227,8 @@ def int_literal(value: int) -> str:
 
 def _atomic(value: Value) -> bool:
     """Whether `value` prints as a single token or a bracketed form that
-    needs no parentheses in a list. Negative numbers and path literals
-    print their own parentheses."""
+    needs no parentheses in a list. Negative numbers, path literals, Nix
+    text and `elemAt` hint references print their own parentheses."""
     return not isinstance(value, Lambda | StubDerivation)
 
 
@@ -267,6 +298,12 @@ def _print(value: Value, level: int) -> str:
             return f"x: if x == null then {branches[0]} else {branches[1]}"
         case StubDerivation():
             return _stub(value)
+        case HintRef(base, index):
+            return hint_ref(base, index)
+        case NixText(text):
+            if "\n" in text or "#" in text:
+                return f"(\n{inner}{text}\n{pad})"
+            return f"({text})"
     raise TypeError(f"not a value tree node: {value!r}")
 
 
@@ -288,6 +325,32 @@ def _stub(stub: StubDerivation) -> str:
     return text
 
 
+def hint_ref(base: str, index: Sequence[str | int]) -> str:
+    """The Nix expression for a value inside a hint set. An attribute is a
+    selection and a list index an `elemAt` call."""
+    text = base
+    for step in index:
+        if isinstance(step, int):
+            text = f"(builtins.elemAt {text} {step})"
+        else:
+            text = f"{text}.{attr_name(step)}"
+    return text
+
+
+def has_text(value: Value) -> bool:
+    """Whether `value` holds a `NixText` node anywhere."""
+    match value:
+        case NixText():
+            return True
+        case List(items):
+            return any(has_text(v) for v in items)
+        case Attrs(items):
+            return any(has_text(v) for _, v in items)
+        case Lambda(body, if_null):
+            return has_text(body) or (if_null is not None and has_text(if_null))
+    return False
+
+
 def to_nix(value: Value) -> str:
     """The Nix text for one value."""
     return _print(value, 0)
@@ -299,13 +362,16 @@ def generated_file(index: int) -> str:
 
 def module_expression(config: Attrs, index: int, level: int = 0) -> str:
     """A generated module holding `config`, marked with `_file`. The module
-    is a function of its module arguments, so that later hint values can
-    read `pkgs` and `config`."""
+    is a function of its module arguments. When a hint value carries Nix
+    text, the module names `config`, `lib` and `pkgs` so that the text can
+    read them. Module arguments are passed lazily, so a target without
+    `pkgs` fails only when the text uses it."""
     pad = INDENT * level
     inner = INDENT * (level + 1)
     body = _print(config, level + 1)
+    args = "{ config, lib, pkgs, ... }" if has_text(config) else "{ ... }"
     return (
-        f"{{ ... }}:\n{pad}{{\n{inner}_file = {string(generated_file(index))};\n"
+        f"{args}:\n{pad}{{\n{inner}_file = {string(generated_file(index))};\n"
         f"{inner}config = {body};\n{pad}}}"
     )
 
@@ -354,7 +420,8 @@ def from_python(value: Any) -> Value:
 def to_python(value: Value) -> Any:
     """Plain Python data for a value tree, for the rules in
     `evalanche.constraints`. A path literal becomes a `PurePosixPath`, and
-    lambdas and stub derivations stay as nodes."""
+    lambdas, stub derivations, hint references and Nix text stay as
+    nodes."""
     match value:
         case Null():
             return None

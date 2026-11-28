@@ -74,6 +74,11 @@ standalone reproducer. `--json` prints the same report as one JSON document.
 Without `--time-budget` or `--max-examples` a run stops after 1000 examples.
 `docs/fuzzing.md` describes the loop, the flags, the limits and the report.
 
+A target's `hints` attrset and each repeatable `--hints FILE` shape the
+generated values by option path or type, and their `expect` entries mark a
+deliberate throw as `expected-error`. `--no-hints` drops the target's own
+hints. `docs/hints.md` describes the fields and the load checks.
+
 ## Tests
 
 ```
@@ -91,6 +96,10 @@ cases under both pinned evaluators.
 `tests/test_fuzz.py` fuzzes the fixtures in `tests/fixtures/fuzz`, among them
 a module with a planted bug, and runs each printed reproducer under both
 evaluators.
+
+`tests/test_hints.py` loads the hint fixtures in `tests/fixtures/hints`,
+checks every load error, fuzzes with and without hints, and runs the
+reproducers that carry hint values under both evaluators.
 
 `src/evalanche/constraints.py` holds the built-in table of constrained types
 such as `ints.between` and `passwdEntry`, verified at the pinned nixpkgs rev.

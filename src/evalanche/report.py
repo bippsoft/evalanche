@@ -11,9 +11,9 @@ import json
 import platform
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from evalanche import __version__, coverage, harness, reproducer, targets
+from evalanche import __version__, coverage, harness, hints, reproducer, targets
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
 from evalanche.signature import DIFFERENTIAL, SCHEME, Signer, has_message
@@ -69,6 +69,8 @@ class Context:
     max_examples: int | None
     assertions: bool
     exit: int
+    hints: hints.HintSet | None = None
+    covered: list[hints.Covered] = field(default_factory=list)
 
     @property
     def coverage(self) -> list[coverage.Entry]:
@@ -146,8 +148,35 @@ def reproducer_text(context: Context, failure: Failure) -> str:
         signature=summary(failure),
         expected=expected(context, failure),
         options=context.options,
+        hints=hints_line(context),
     )
     return reproducer.render(header, context.loaded, [failure.config], context.assertions)
+
+
+def hints_line(context: Context) -> str | None:
+    """The digest and the sources of the hint set, or None without one."""
+    if context.hints is None:
+        return None
+    sources = ", ".join(context.hints.source_labels()) or "none"
+    line = f"digest {context.hints.digest[:12]}, sources {sources}"
+    if context.hints.python is not None:
+        line += f", python {context.hints.python}"
+    return line
+
+
+def hint_lines(context: Context) -> list[str]:
+    """The `hints` header block: the digest and sources, then each hint in
+    effect with its key, kind, fields and source."""
+    line = hints_line(context)
+    if line is None:
+        return []
+    out = [f"hints       {line}"]
+    for entry in context.hints.entries():
+        key = entry["key"] or '""'
+        fields = ", ".join(entry["fields"])
+        parts = [entry["kind"], key] + ([fields] if fields else []) + [entry["source"]]
+        out.append(f"            {'  '.join(parts)}")
+    return out
 
 
 def lib_comment(context: Context) -> str:
@@ -201,13 +230,24 @@ def human(context: Context) -> str:
         f"run         {run.examples} examples in {duration(run.seconds)}, "
         f"stopped by {context.stopped()}",
         f"seed        {run.seed}",
-        "",
     ]
+    lines += hint_lines(context)
+    lines.append("")
     entries = context.coverage
     noun = "option" if len(entries) == 1 else "options"
     lines.append(f"coverage, {len(entries)} {noun} without full strategy")
     lines += [f"  {entry.line()}" for entry in entries]
     lines.append("")
+    if context.covered:
+        noun = "option" if len(context.covered) == 1 else "options"
+        lines.append(f"covered by hint, {len(context.covered)} {noun}")
+        lines += [f"  {item.line()}" for item in context.covered]
+        lines.append("")
+    if run.unused_expect:
+        noun = "entry" if len(run.unused_expect) == 1 else "entries"
+        lines.append(f"unused expect, {len(run.unused_expect)} {noun}")
+        lines += [f"  {e.label()}  {e.source}" for e in run.unused_expect]
+        lines.append("")
 
     failures = run.failures
     crosses = sum(f.found_by is not None for f in failures)
@@ -350,8 +390,27 @@ def to_json(context: Context) -> dict:
             "seed": run.seed,
         },
         "coverage": [entry.to_json() for entry in context.coverage],
+        "hints": hints_json(context),
         "failures": failures,
         "exit": context.exit,
+    }
+
+
+def hints_json(context: Context) -> dict | None:
+    hint_set = context.hints
+    if hint_set is None:
+        return None
+    return {
+        "digest": hint_set.digest,
+        "sources": hint_set.source_labels(),
+        "python": hint_set.python,
+        "entries": hint_set.entries(),
+        "coveredByHint": [item.to_json() for item in context.covered],
+        "unusedExpect": [
+            {"message": e.message, "option": e.option, "at": e.at, "source": e.source}
+            for e in context.run.unused_expect
+        ],
+        "outsideSelection": [],
     }
 
 
