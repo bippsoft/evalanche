@@ -5,12 +5,14 @@ a tree of the nodes below, and `to_nix` is the one printer that renders a
 tree as Nix text. Reproducers print the same text, so a value prints the
 same way in a fuzzing run and in the file a user runs.
 
-A generated module is an attrset with `_file = "<evalanche-generated-N>"`
-and the definitions under `config`. Both evaluators print the `_file` name
-in type-check messages, which tells a rejected generated value apart from a
-target bug. `write_modules` writes the modules to files and returns their
-real paths as `generated_sources`, since a parse error names the file and not
-`_file`.
+A generated module is a function of its module arguments that returns an
+attrset with `_file = "<evalanche-generated-N>"` and the definitions under
+`config`. Both evaluators print the `_file` name in type-check messages,
+which tells a rejected generated value apart from a target bug. A generated
+file holds `target: <module>`, and the evaluation applies it to the target,
+so generated text is evaluated where `target` is bound. `write_modules`
+writes the files and returns their real paths as `generated_sources`, since
+a parse error names the file and not `_file`.
 """
 
 from __future__ import annotations
@@ -295,10 +297,23 @@ def generated_file(index: int) -> str:
     return f"<evalanche-generated-{index}>"
 
 
+def module_expression(config: Attrs, index: int, level: int = 0) -> str:
+    """A generated module holding `config`, marked with `_file`. The module
+    is a function of its module arguments, so that later hint values can
+    read `pkgs` and `config`."""
+    pad = INDENT * level
+    inner = INDENT * (level + 1)
+    body = _print(config, level + 1)
+    return (
+        f"{{ ... }}:\n{pad}{{\n{inner}_file = {string(generated_file(index))};\n"
+        f"{inner}config = {body};\n{pad}}}"
+    )
+
+
 def module_text(config: Attrs, index: int) -> str:
-    """A generated module holding `config`, marked with `_file`."""
-    body = _print(config, 1)
-    return f"{{\n{INDENT}_file = {string(generated_file(index))};\n{INDENT}config = {body};\n}}\n"
+    """The text of a generated file, a function of the target that returns
+    the module from `module_expression`."""
+    return f"target:\n{module_expression(config, index)}\n"
 
 
 def write_modules(directory: Path, configs: Sequence[Attrs]) -> tuple[str, ...]:

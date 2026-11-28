@@ -18,7 +18,9 @@ FLAKE = FIXTURES / "flake"
 FLAKE_NIXPKGS = FIXTURES / "flake-nixpkgs"
 SCHEMA = FIXTURES.parent / "schema"
 
-NOT_IMPLEMENTED = "evalanche: not implemented: `fuzz` stops after the coverage list"
+# Examples per `fuzz` run in these tests, which check target handling and
+# not the loop. `tests/test_fuzz.py` covers the loop.
+EXAMPLES = "20"
 
 
 def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
@@ -27,12 +29,17 @@ def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
     )
 
 
+def fuzz(*args: str) -> subprocess.CompletedProcess:
+    return evalanche("fuzz", "--max-examples", EXAMPLES, *args)
+
+
 def assert_baseline_passed(result: subprocess.CompletedProcess) -> None:
-    assert result.returncode == 2, result.stderr
+    """The baseline passed and the run found no failure."""
+    assert result.returncode == 0, result.stderr
     assert "baseline evaluation passed" in result.stderr
     assert "cppnix: evaluated" in result.stderr
     assert "lix: evaluated" in result.stderr
-    assert NOT_IMPLEMENTED in result.stderr
+    assert "0 failure signatures" in result.stdout
 
 
 def test_version():
@@ -59,19 +66,44 @@ def test_shared_flags_are_accepted():
     result = evalanche(
         "fuzz",
         "--time-budget",
-        "10",
+        "60",
         "--max-examples",
         "5",
         "--jobs",
         "2",
+        "--eval-timeout",
+        "20",
+        "--heap",
+        "512M",
+        "--rejection-threshold",
+        "50",
+        "--option",
+        "max-call-depth",
+        "5000",
         "--json",
         "--property",
         "valid-input",
-        "--property",
-        "merge.associative",
         "modules/port.nix",
     )
-    assert_baseline_passed(result)
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["run"]["examples"] == 5
+    assert report["limits"] == {"timeout": 20.0, "heap": "512M"}
+    assert report["options"] == [{"name": "max-call-depth", "value": "5000"}]
+
+
+@pytest.mark.parametrize("name", ["merge", "merge.permute", "differential"])
+def test_unbuilt_properties_are_not_implemented(name):
+    result = evalanche("fuzz", "--property", name, "modules/port.nix")
+    assert result.returncode == 2
+    assert f"evalanche: not implemented: property `{name}`" in result.stderr
+    assert "baseline" not in result.stderr
+
+
+def test_heap_needs_a_size():
+    result = evalanche("fuzz", "--heap", "lots", "modules/port.nix")
+    assert result.returncode == 2
+    assert "expected a size such as 512M" in result.stderr
 
 
 def test_unknown_property_is_a_usage_error():
@@ -97,13 +129,13 @@ def test_nix_bin_needs_a_known_name():
 
 
 def test_shorthand_single_module():
-    result = evalanche("fuzz", "modules/port.nix")
+    result = fuzz("modules/port.nix")
     assert_baseline_passed(result)
     assert "target modules/port.nix: kind modules, lib pinned" in result.stderr
 
 
 def test_fuzz_prints_the_coverage_list():
-    result = evalanche("fuzz", "modules/port.nix", "modules/custom.nix")
+    result = fuzz("modules/port.nix", "modules/custom.nix")
     assert_baseline_passed(result)
     assert "coverage, 1 option without full strategy" in result.stderr
     assert "  odd  odd  unknown-type  left at default" in result.stderr
@@ -114,13 +146,13 @@ def test_strict_exits_before_the_first_evaluation():
     assert result.returncode == 3, result.stderr
     assert "baseline evaluation passed" in result.stderr
     assert "evalanche: strict: 1 coverage entries, stopping before the first evaluation" in result.stderr
-    clean = evalanche("fuzz", "--strict", "modules/port.nix")
+    clean = fuzz("--strict", "modules/port.nix")
     assert_baseline_passed(clean)
     assert "coverage, 0 options without full strategy" in clean.stderr
 
 
 def test_shorthand_several_modules_form_one_target():
-    result = evalanche("fuzz", "modules/port.nix", "modules/name.nix")
+    result = fuzz("modules/port.nix", "modules/name.nix")
     assert_baseline_passed(result)
     assert "target modules/port.nix modules/name.nix:" in result.stderr
 
@@ -128,7 +160,7 @@ def test_shorthand_several_modules_form_one_target():
 def test_shorthand_module_order_is_kept():
     # `name.nix` reads `config.port`, which only `port.nix` declares, so the
     # target evaluates in either order. The name lists the paths as given.
-    result = evalanche("fuzz", "modules/name.nix", "modules/port.nix")
+    result = fuzz("modules/name.nix", "modules/port.nix")
     assert_baseline_passed(result)
     assert "target modules/name.nix modules/port.nix:" in result.stderr
 
@@ -162,13 +194,13 @@ def test_shorthand_baseline_failure():
 
 
 def test_file_target():
-    result = evalanche("fuzz", "-f", str(TARGET_FILE), "service")
+    result = fuzz("-f", str(TARGET_FILE), "service")
     assert_baseline_passed(result)
     assert "target service: kind modules, lib pinned" in result.stderr
 
 
 def test_file_target_with_special_args():
-    result = evalanche("fuzz", "-f", str(TARGET_FILE), "greeting")
+    result = fuzz("-f", str(TARGET_FILE), "greeting")
     assert_baseline_passed(result)
 
 
@@ -219,13 +251,13 @@ def test_missing_modules_is_a_target_error():
 
 
 def test_flake_target():
-    result = evalanche("fuzz", f"{FLAKE}#service")
+    result = fuzz(f"{FLAKE}#service")
     assert_baseline_passed(result)
     assert "kind modules, lib pinned" in result.stderr
 
 
 def test_flake_relative_reference():
-    result = evalanche("fuzz", "./flake#service")
+    result = fuzz("./flake#service")
     assert_baseline_passed(result)
 
 

@@ -38,6 +38,7 @@ let
       raw,
       defaultLib,
       defaultLibSource,
+      defaultLibRoot ? null,
     }:
     let
       kind = raw.kind or "modules";
@@ -71,6 +72,9 @@ let
         inherit name kind lib;
         inherit (raw) modules;
         libSource = if raw ? lib then "target" else defaultLibSource;
+        # The directory the lib in use lives in, when it is known, so that
+        # trace frames inside it are not taken for target frames.
+        libRoot = if raw ? lib then null else defaultLibRoot;
         specialArgs = raw.specialArgs or { };
         class = raw.class or null;
       };
@@ -81,6 +85,7 @@ let
       {
         defaultLib = flake.inputs.nixpkgs.lib;
         defaultLibSource = "inputs.nixpkgs";
+        defaultLibRoot = toString flake.inputs.nixpkgs.outPath;
       }
     else
       {
@@ -193,6 +198,9 @@ rec {
 
   inherit describe;
 
+  # What loading reads: the description and the root of the lib in use.
+  loadInfo = target: describe target // { inherit (target) libRoot; };
+
   # Where the store copy of a flake lives. `dir` is the flake directory
   # relative to the source root, which is empty unless the ref has `?dir=`.
   flakeSource =
@@ -207,20 +215,33 @@ rec {
       dir = if path == root then "" else pinnedLib.removePrefix "${root}/" path;
     };
 
-  # The evaluation of a target with `generated` appended to its modules. The
-  # result is the configuration without `_module`, forced by `--strict`.
+  # The evaluation of a target with generated modules appended. Each entry of
+  # `generated` is the path of a generated file, which holds a function of
+  # the target that returns a module, so that generated text is evaluated
+  # where `target` is bound. The result is the configuration without
+  # `_module`, forced by `--strict`. When the target declares
+  # `options.assertions`, the configuration is checked with
+  # `lib.asserts.checkAssertWarn` first, so that a failed assertion fails the
+  # evaluation.
   evaluate =
     target: generated:
     let
       result = target.lib.evalModules (
         {
-          modules = target.modules ++ generated;
+          modules = target.modules ++ map (file: import file target) generated;
           inherit (target) specialArgs;
         }
         // (if target.class == null then { } else { inherit (target) class; })
       );
+      config = builtins.removeAttrs result.config [ "_module" ];
     in
-    builtins.removeAttrs result.config [ "_module" ];
+    if result.options ? assertions then
+      (target.lib.asserts.checkAssertWarn or pinnedLib.asserts.checkAssertWarn)
+        result.config.assertions
+        (result.config.warnings or [ ])
+        config
+    else
+      config;
 
   # The option schema of a target. `args` holds the optional arguments of
   # `schema.nix`, such as `fingerprintDepth`.

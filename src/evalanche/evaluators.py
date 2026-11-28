@@ -47,3 +47,27 @@ def pinned_lib() -> Path:
             "or inside `nix develop`."
         )
     return Path(value)
+
+
+@dataclass(frozen=True)
+class PinnedSource:
+    """The pinned nixpkgs as a tarball that reproducers fetch."""
+
+    rev: str
+    nar_hash: str
+
+    @property
+    def url(self) -> str:
+        return f"https://github.com/NixOS/nixpkgs/archive/{self.rev}.tar.gz"
+
+
+def pinned_source() -> PinnedSource:
+    """The rev and NAR hash of the pinned nixpkgs."""
+    rev = os.environ.get("EVALANCHE_PINNED_REV")
+    nar_hash = os.environ.get("EVALANCHE_PINNED_NARHASH")
+    if not rev or not nar_hash:
+        raise RuntimeError(
+            "EVALANCHE_PINNED_REV and EVALANCHE_PINNED_NARHASH are not set. Run "
+            "evalanche through `nix run` or inside `nix develop`."
+        )
+    return PinnedSource(rev, nar_hash)

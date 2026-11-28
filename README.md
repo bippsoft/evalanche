@@ -5,9 +5,10 @@ expressions, evaluates each one with CppNix and with Lix, and reports where the
 two disagree.
 
 The project is at an early stage. The program reads targets, lists them,
-prints their option schema and runs the baseline evaluation of a target under
-both evaluators. Fuzzing and `replay` are not implemented yet and exit with
-code `2`.
+prints their option schema and fuzzes a target with the `valid-input`
+property, which reports every generated configuration that passes its types
+and still fails to evaluate. The `merge` and `differential` properties and
+`replay` are not implemented yet and exit with code `2`.
 
 The terms used across the project are defined in the [glossary](docs/glossary.md).
 The JSON that describes a target's options is documented in [docs/schema.md](docs/schema.md).
@@ -58,6 +59,21 @@ list, which happens when any entry other than `high-rejection` is present.
 `fuzz` prints the coverage list on stderr after the baseline, and
 `docs/generation.md` describes its reasons and consequences.
 
+## Fuzzing
+
+```
+evalanche fuzz --time-budget 120 a.nix
+evalanche fuzz --max-examples 500 --seed 1 --json -f targets.nix name
+```
+
+`fuzz` generates modules for the target, evaluates each one under CppNix,
+shrinks one example per failure signature and runs it once under Lix. The
+report goes to stdout and names each signature with its message, option,
+position, the outcome on both evaluators, the shrunk definitions and a
+standalone reproducer. `--json` prints the same report as one JSON document.
+Without `--time-budget` or `--max-examples` a run stops after 1000 examples.
+`docs/fuzzing.md` describes the loop, the flags, the limits and the report.
+
 ## Tests
 
 ```
@@ -71,6 +87,10 @@ output limit. It reads no host Nix configuration and passes nine fixed
 settings as `--option`. `src/evalanche/outcome.py` assigns each result its
 outcome class. `tests/test_harness.py` and `tests/test_outcome.py` run their
 cases under both pinned evaluators.
+
+`tests/test_fuzz.py` fuzzes the fixtures in `tests/fixtures/fuzz`, among them
+a module with a planted bug, and runs each printed reproducer under both
+evaluators.
 
 `src/evalanche/constraints.py` holds the built-in table of constrained types
 such as `ints.between` and `passwdEntry`, verified at the pinned nixpkgs rev.

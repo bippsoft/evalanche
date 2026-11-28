@@ -333,10 +333,14 @@ def build_env(evaluation: Evaluation) -> dict[str, str]:
     return env
 
 
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# SGR colour codes, and OSC 8 hyperlinks ended by ST or BEL. Lix 2.95.4
+# wraps attribute names in printed values in OSC 8 links to
+# `file://<hostname>/<path>#<line>`, even under `NO_COLOR=1`.
+ANSI = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;[^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
 def strip_ansi(text: str) -> str:
+    """`text` without colour codes and hyperlinks."""
     return ANSI.sub("", text)
 
 

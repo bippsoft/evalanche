@@ -1,0 +1,370 @@
+"""Failure signatures, following #14 and #16.
+
+A signature is the property, the outcome class and further components
+that depend on the class.
+
+- **Classes with a message**: the normalised CppNix message, the option
+  named by the innermost `while evaluating the option` frame, and the
+  innermost target frame as `file:line` relative to the target root.
+- **Classes without a message**: `timeout`, `out-of-memory`, `output-limit`,
+  `crash`, and `stack-overflow` without an error line. They sign as the
+  class and the sorted declared option paths that the shrunk example
+  defines, with `<name>` and `*` placeholders.
+- **Cross-check**: a `differential` signature records the CppNix and Lix
+  classes beside the components of the signature that found it.
+
+The id is the first 8 hex digits of sha256 over the scheme version and the
+components, each written `name=value` and joined by NUL bytes. It is a
+display handle only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from evalanche import coverage
+from evalanche.harness import Frame, RawResult, strip_ansi
+from evalanche.outcome import Outcome, error_text
+from evalanche.strategies import Analysis, Option
+from evalanche.values import Attrs, List, Value
+
+SCHEME = 1
+
+VALID_INPUT = "valid-input"
+DIFFERENTIAL = "differential"
+
+OPTION_FRAME = re.compile(r"while evaluating the option `(.*)':?$", re.S)
+# Code spans such as an option path in `...' stay as they are.
+CODE_SPAN = re.compile(r"`[^`']*'")
+BUILTIN = re.compile(r"'builtins\.[A-Za-z0-9_']+'")
+QUOTED = re.compile(r"'[^'\n]*'|\"(?:[^\"\\\n]|\\.)*\"")
+FLOAT = re.compile(r"(?<![\w.<])-?\d+\.\d+(?:[eE][+-]?\d+)?(?![\w.>])")
+INT = re.compile(r"(?<![\w.<])-?\d+(?![\w.>])")
+SHOW_SEGMENT = re.compile(r'"((?:[^"\\]|\\.)*)"|([^.]+)')
+
+
+def has_message(outcome: Outcome, result: RawResult) -> bool:
+    """Whether `result` signs with its message. A stack overflow without
+    an error line, the aarch64 SIGSEGV, signs like a crash."""
+    if outcome is Outcome.STACK_OVERFLOW:
+        return result.error is not None
+    return outcome.has_message
+
+
+def normalise(text: str, store_dir: str, fixture_root: str | None) -> str:
+    """The message with ANSI codes removed and literals replaced.
+
+    Store paths become `<store-path>`, the fixture directory `<fixture>`,
+    quoted tokens `<name>`, and numbers `<float>` and `<int>`. A quoted
+    builtin name such as `'builtins.head'` names code, not data, and stays.
+    """
+    text = strip_ansi(text).strip()
+    store = re.escape(store_dir.rstrip("/"))
+    text = re.sub(store + r"/[0-9a-z]{32}-[^\s'\"`]*", "<store-path>", text)
+    if fixture_root:
+        text = text.replace(fixture_root, "<fixture>")
+
+    def outside_code(pattern: re.Pattern, replacement, value: str) -> str:
+        parts = []
+        last = 0
+        for span in CODE_SPAN.finditer(value):
+            parts.append(pattern.sub(replacement, value[last : span.start()]))
+            parts.append(span.group(0))
+            last = span.end()
+        parts.append(pattern.sub(replacement, value[last:]))
+        return "".join(parts)
+
+    def quoted(match: re.Match) -> str:
+        return match.group(0) if BUILTIN.fullmatch(match.group(0)) else "<name>"
+
+    text = outside_code(QUOTED, quoted, text)
+    text = outside_code(FLOAT, "<float>", text)
+    return outside_code(INT, "<int>", text)
+
+
+def frame_file(frame: Frame) -> str | None:
+    """The file of a frame without the `:LINE:COLUMN` CppNix appends."""
+    if frame.file is None:
+        return None
+    suffix = f":{frame.line}:{frame.column}"
+    return frame.file.removesuffix(suffix)
+
+
+@dataclass(frozen=True)
+class Position:
+    """A trace position relative to the target root."""
+
+    file: str
+    line: int | None
+    column: int | None
+
+    def short(self) -> str:
+        return f"{self.file}:{self.line}" if self.line is not None else self.file
+
+    def long(self) -> str:
+        if self.column is None:
+            return self.short()
+        return f"{self.short()}:{self.column}"
+
+    def to_json(self) -> dict:
+        return {"file": self.file, "line": self.line, "column": self.column}
+
+
+@dataclass(frozen=True)
+class Roots:
+    """The target root and the lib root, both canonical."""
+
+    target: str
+    lib: str | None
+
+    def relative(self, frame: Frame) -> Position | None:
+        """The frame's position when it is a target frame."""
+        file = frame_file(frame)
+        if file is None or not file.startswith("/"):
+            return None
+        file = os.path.realpath(file)
+        if not _under(file, self.target):
+            return None
+        if self.lib is not None and _under(file, self.lib):
+            return None
+        return Position(os.path.relpath(file, self.target), frame.line, frame.column)
+
+    def target_frames(self, result: RawResult) -> list[tuple[Position, str]]:
+        """Each target frame with its message, innermost first."""
+        out = []
+        for frame in result.trace:
+            position = self.relative(frame)
+            if position is not None:
+                out.append((position, strip_ansi(frame.raw_msg).strip()))
+        return out
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def option_frame(result: RawResult) -> str | None:
+    """The option named by the innermost `while evaluating the option` frame."""
+    for frame in result.trace:
+        match = OPTION_FRAME.search(strip_ansi(frame.raw_msg).strip())
+        if match is not None:
+            return match.group(1)
+    return None
+
+
+def parse_option(text: str) -> tuple[str, ...]:
+    """The segments of an option path in `showOption` form."""
+    out = []
+    pos = 0
+    while pos < len(text):
+        match = SHOW_SEGMENT.match(text, pos)
+        if match is None:
+            break
+        if match.group(1) is not None:
+            out.append(re.sub(r"\\(.)", r"\1", match.group(1)))
+        else:
+            out.append(match.group(2))
+        pos = match.end()
+        if pos < len(text) and text[pos] == ".":
+            pos += 1
+    return tuple(out)
+
+
+class Placeholders:
+    """Turns concrete option paths into the placeholder form of the
+    coverage list, using the schema."""
+
+    def __init__(self, analysis: Analysis):
+        self.analysis = analysis
+        # The type node of each declared path that `defined` has seen.
+        self.types: dict[str, str] = {}
+
+    def option(self, text: str | None) -> str | None:
+        """An option path from a message in placeholder form."""
+        if text is None:
+            return None
+        return coverage.show_path(self.path(parse_option(text)))
+
+    def path(self, segments: tuple[str, ...]) -> tuple[str, ...]:
+        return self._options(self.analysis.options, self.analysis.freeform, segments)
+
+    def _options(
+        self, options: Iterable[Option], freeform: str | None, segments: tuple[str, ...]
+    ) -> tuple[str, ...]:
+        if not segments:
+            return ()
+        for o in sorted(options, key=lambda o: -len(o.path)):
+            if segments[: len(o.path)] == o.path:
+                rest = segments[len(o.path) :]
+                return (*o.path, *self._type(o.type, rest))
+        if freeform is not None:
+            return self._type(freeform, segments)
+        return segments
+
+    def _type(self, type_id: str, segments: tuple[str, ...]) -> tuple[str, ...]:
+        if not segments:
+            return ()
+        analysis = self.analysis
+        kind = analysis.kinds[type_id]
+        nested = analysis.node(type_id).get("nested") or {}
+        match kind:
+            case "attrsOf" | "lazyAttrsOf":
+                payload = analysis.node(type_id).get("payload") or {}
+                name = payload.get("placeholder") or "name"
+                return (f"<{name}>", *self._type(nested["elemType"], segments[1:]))
+            case "listOf":
+                return ("*", *self._type(nested["elemType"], segments[1:]))
+            case "submodule":
+                return self._options(
+                    analysis.sub_options(type_id), nested.get("freeformType"), segments
+                )
+            case "nullOr" | "unique" | "functionTo":
+                return self._type(nested["elemType"], segments)
+            case "either" | "coercedTo":
+                for child in nested.values():
+                    if analysis.kinds[child] in ("submodule", "attrsOf", "lazyAttrsOf", "listOf"):
+                        return self._type(child, segments)
+        return segments
+
+    def defined(self, config: Attrs) -> list[str]:
+        """The sorted declared option paths that `config` defines, with
+        placeholders for attrset keys and list elements."""
+        out: dict[tuple[str, ...], str] = {}
+        self._collect(self.analysis.options, config, (), out)
+        shown = {coverage.show_path(p): t for p, t in out.items()}
+        self.types.update(shown)
+        return sorted(shown)
+
+    def type_node(self, path: str) -> dict:
+        """The type node of a path that `defined` returned."""
+        type_id = self.types.get(path)
+        return {} if type_id is None else self.analysis.node(type_id)
+
+    def _collect(self, options, value: Value, prefix: tuple[str, ...], out: dict) -> None:
+        for o in options:
+            node: Value | None = value
+            for name in o.path:
+                node = node.get(name) if isinstance(node, Attrs) else None
+            if node is None:
+                continue
+            path = (*prefix, *o.path)
+            out[path] = o.type
+            self._inside(o.type, node, path, out)
+
+    def _inside(self, type_id: str, value: Value, path: tuple[str, ...], out: dict) -> None:
+        analysis = self.analysis
+        kind = analysis.kinds[type_id]
+        nested = analysis.node(type_id).get("nested") or {}
+        match kind, value:
+            case "submodule", Attrs():
+                payload = analysis.node(type_id).get("payload") or {}
+                if payload.get("shorthandOnlyDefinesConfig") is False:
+                    value = value.get("config") or Attrs()
+                self._collect(analysis.sub_options(type_id), value, path, out)
+            case ("attrsOf" | "lazyAttrsOf"), Attrs(items):
+                payload = analysis.node(type_id).get("payload") or {}
+                name = f"<{payload.get('placeholder') or 'name'}>"
+                for _, item in items:
+                    self._inside(nested["elemType"], item, (*path, name), out)
+            case "listOf", List(items):
+                for item in items:
+                    self._inside(nested["elemType"], item, (*path, "*"), out)
+            case ("nullOr" | "unique"), _:
+                self._inside(nested["elemType"], value, path, out)
+
+
+@dataclass(frozen=True)
+class Signature:
+    """The named components of one failure signature."""
+
+    property: str
+    outcome: str
+    message: str | None = None
+    option: str | None = None
+    position: str | None = None
+    paths: tuple[str, ...] | None = None
+    lix_outcome: str | None = None
+
+    def components(self) -> list[tuple[str, str]]:
+        out = [("property", self.property), ("outcome", self.outcome)]
+        if self.lix_outcome is not None:
+            out.append(("lixOutcome", self.lix_outcome))
+        if self.paths is not None:
+            out.append(("paths", "\n".join(self.paths)))
+        else:
+            out += [
+                ("message", self.message or ""),
+                ("option", self.option or ""),
+                ("position", self.position or "<none>"),
+            ]
+        return out
+
+    @property
+    def id(self) -> str:
+        parts = [str(SCHEME)] + [f"{name}={value}" for name, value in self.components()]
+        return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:8]
+
+    def to_json(self) -> dict:
+        return {
+            "message": self.message,
+            "option": self.option,
+            "position": self.position if self.paths is None else None,
+            "paths": None if self.paths is None else list(self.paths),
+        }
+
+
+@dataclass(frozen=True)
+class Signer:
+    """Builds signatures for one run."""
+
+    roots: Roots
+    placeholders: Placeholders
+    store_dir: str
+    fixture_root: str | None
+
+    def message(self, result: RawResult) -> str | None:
+        text = error_text(result)
+        if text is None:
+            return None
+        return normalise(text, self.store_dir, self.fixture_root)
+
+    def position(self, result: RawResult) -> Position | None:
+        frames = self.roots.target_frames(result)
+        return frames[0][0] if frames else None
+
+    def shrink_key(self, outcome: Outcome, result: RawResult) -> tuple:
+        """What shrinking matches on. Classes without a message match on
+        the class alone, and the paths come from the shrunk example."""
+        if not has_message(outcome, result):
+            return (VALID_INPUT, str(outcome))
+        return (VALID_INPUT, str(outcome), *self._message_parts(result))
+
+    def _message_parts(self, result: RawResult) -> tuple[str | None, str | None, str | None]:
+        position = self.position(result)
+        return (
+            self.message(result),
+            self.placeholders.option(option_frame(result)),
+            position.short() if position else None,
+        )
+
+    def sign(self, outcome: Outcome, result: RawResult, config: Attrs) -> Signature:
+        if not has_message(outcome, result):
+            return Signature(
+                VALID_INPUT, str(outcome), paths=tuple(self.placeholders.defined(config))
+            )
+        return Signature(VALID_INPUT, str(outcome), *self._message_parts(result))
+
+    def differential(self, found: Signature, lix: Outcome) -> Signature:
+        return Signature(
+            DIFFERENTIAL,
+            found.outcome,
+            found.message,
+            found.option,
+            found.position,
+            found.paths,
+            lix_outcome=str(lix),
+        )

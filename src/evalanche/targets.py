@@ -1,6 +1,7 @@
 """Read targets from flakes, target files and module paths."""
 
 import json
+import os
 import re
 import subprocess
 from dataclasses import dataclass, replace
@@ -72,6 +73,21 @@ class Target:
 
 
 @dataclass(frozen=True)
+class PathsTarget(Target):
+    """Path shorthand. `paths` are the module paths, resolved."""
+
+    paths: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class FileTarget(Target):
+    """A target in a target file. `path` is the file, resolved."""
+
+    path: Path
+    attr: str
+
+
+@dataclass(frozen=True)
 class FlakeTarget(Target):
     """A flake target, which can be read again from another flake ref."""
 
@@ -94,6 +110,11 @@ class LoadedTarget:
     resolves a ref or reads a registry. Other targets are their own locked
     form. `store` is the effective `store` setting of the caller, or None
     when it is `auto`.
+
+    `root` is the canonical directory that report positions are relative
+    to. It is the flake directory in the store, the directory of a target
+    file, or the common parent of shorthand modules. `lib_root` is the
+    canonical directory of the lib in use, or None when it is not known.
     """
 
     target: Target
@@ -102,10 +123,21 @@ class LoadedTarget:
     kind: str
     lib_source: str
     lib_version: str | None
+    root: str
+    lib_root: str | None
 
     @property
     def name(self) -> str:
         return self.target.name
+
+    @property
+    def source(self) -> str:
+        """`path-shorthand`, `target-file` or `flake`."""
+        if isinstance(self.target, PathsTarget):
+            return "path-shorthand"
+        if isinstance(self.target, FileTarget):
+            return "target-file"
+        return "flake"
 
     def store_option(self) -> harness.ReadOnlyStore:
         return harness.ReadOnlyStore(self.store)
@@ -168,7 +200,9 @@ def from_file(file: str, name: str) -> Target:
     expression = (
         f"({loader()}.fromFile {nix_path(source.path)} {nix_string(name)})"
     )
-    return Target(name=name, expression=expression, flakes=False)
+    return FileTarget(
+        name=name, expression=expression, flakes=False, path=source.path, attr=name
+    )
 
 
 def from_paths(paths: list[str]) -> Target:
@@ -181,7 +215,9 @@ def from_paths(paths: list[str]) -> Target:
     name = " ".join(paths)
     modules = " ".join(nix_path(path) for path in resolved)
     expression = f"({loader()}.fromPaths {nix_string(name)} [ {modules} ])"
-    return Target(name=name, expression=expression, flakes=False)
+    return PathsTarget(
+        name=name, expression=expression, flakes=False, paths=tuple(resolved)
+    )
 
 
 def from_arguments(positional: list[str], file: str | None) -> Target:
@@ -303,7 +339,7 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
     needs settings such as `access-tokens`. Every later evaluation runs
     isolated in the harness and gets the locked target and the store.
     """
-    expression = f"{loader()}.describe {target.expression}"
+    expression = f"{loader()}.loadInfo {target.expression}"
     if isinstance(target, FlakeTarget):
         expression = (
             f"{{ info = {expression}; source = {loader()}.flakeSource "
@@ -311,10 +347,16 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         )
         loaded = evaluate_json(evaluator, expression, target.flakes)
         info = loaded["info"]
-        locked: Target = target.at(locked_flake_ref(loaded["source"]))
+        source = loaded["source"]
+        locked: Target = target.at(locked_flake_ref(source))
+        root = os.path.join(source["root"], source["dir"]) if source["dir"] else source["root"]
     else:
         info = evaluate_json(evaluator, expression, target.flakes)
         locked = target
+        root = target_root(target)
+    lib_root = info.get("libRoot")
+    if info["lib"]["source"] == "pinned":
+        lib_root = str(Path(harness.real_path(pinned_lib())).parent)
     return LoadedTarget(
         target=target,
         locked=locked,
@@ -322,7 +364,21 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         kind=info["kind"],
         lib_source=info["lib"]["source"],
         lib_version=info["lib"]["version"],
+        root=harness.real_path(root),
+        lib_root=None if lib_root is None else harness.real_path(lib_root),
     )
+
+
+def target_root(target: Target) -> str:
+    """The root of a target file or of path shorthand."""
+    if isinstance(target, FileTarget):
+        return str(Path(harness.real_path(target.path)).parent)
+    if isinstance(target, PathsTarget):
+        parents = [
+            harness.real_path(p if p.is_dir() else p.parent) for p in target.paths
+        ]
+        return os.path.commonpath(parents)
+    raise TypeError(target)
 
 
 def list_targets(evaluator: Evaluator, source: Source) -> list[dict]:
@@ -337,9 +393,11 @@ def list_targets(evaluator: Evaluator, source: Source) -> list[dict]:
     return evaluate_json(evaluator, expression, source.flakes)
 
 
-def evaluation_expression(target: Target, generated: str = "[ ]") -> str:
-    """The configuration of `target` with the modules in `generated` added."""
-    return f"{loader()}.evaluate {target.expression} {generated}"
+def evaluation_expression(target: Target, generated: tuple[str, ...] = ()) -> str:
+    """The configuration of `target` with the generated files in `generated`
+    added. Each file holds a function of the target that returns a module."""
+    files = " ".join(nix_path(Path(path)) for path in generated)
+    return f"{loader()}.evaluate {target.expression} [ {files} ]"
 
 
 def schema_expression(target: Target, fingerprint_depth: int) -> str:
@@ -376,10 +434,15 @@ class Baseline:
         return "\n".join(lines)
 
 
-def baseline(evaluators: tuple[Evaluator, ...], loaded: LoadedTarget) -> Baseline:
+def baseline(
+    evaluators: tuple[Evaluator, ...],
+    loaded: LoadedTarget,
+    options: tuple[tuple[str, str], ...] = (),
+) -> Baseline:
     """Evaluate `loaded` with no generated definitions under each evaluator.
 
-    Any class other than `success` is a target error.
+    Any class other than `success` is a target error, which includes a
+    failed assertion when the target declares `options.assertions`.
     """
     expression = harness.Expression(evaluation_expression(loaded.locked))
     entries = []
@@ -390,6 +453,7 @@ def baseline(evaluators: tuple[Evaluator, ...], loaded: LoadedTarget) -> Baselin
                 expression,
                 limits=BASELINE_LIMITS,
                 store=loaded.store_option(),
+                options=options,
             )
         )
         entries.append(BaselineResult(result, classify(result)))

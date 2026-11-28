@@ -1,0 +1,289 @@
+"""Run the fuzz loop on the fixture targets and check what it reports.
+
+Every test runs the pinned evaluators, so `evalanche` and the
+`EVALANCHE_*` variables come from `nix develop` or the `fuzz` flake check.
+The reproducers fetch the pinned nixpkgs by its NAR hash, which the check
+adds to its private store so that no download happens.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from evalanche import harness, signature
+from evalanche.evaluators import EVALUATORS
+from evalanche.fuzz import derive_limits
+from evalanche.harness import RawResult
+from evalanche.outcome import Outcome
+from evalanche.targets import Baseline, BaselineResult
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def evalanche(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["evalanche", "fuzz", *args],
+        cwd=FIXTURES,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def reproducers(stdout: str) -> list[str]:
+    """The reproducer texts printed in the signature blocks."""
+    out = []
+    for block in re.findall(r"^   reproducer\n((?:     .*\n|\n)+?)(?=\n\S|\Z|\n\d)", stdout, re.M):
+        out.append("".join(line[5:] + "\n" for line in block.splitlines()))
+    return out
+
+
+def run_reproducer(text: str, path: Path, evaluator) -> subprocess.CompletedProcess:
+    """Run a reproducer with the command on its `run` line, as a user would
+    paste it."""
+    path.write_text(text)
+    line = next(l for l in text.splitlines() if l.startswith("# run"))
+    words = shlex.split(line.removeprefix("# run"))
+    binary = str(evaluator.bin_dir() / "nix-instantiate")
+    words = [binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w for w in words]
+    return subprocess.run(words, capture_output=True, text=True, check=False)
+
+
+def block_lines(stdout: str, number: int) -> list[str]:
+    lines = stdout.splitlines()
+    start = next(
+        i for i, l in enumerate(lines) if re.fullmatch(rf"{number} +\S+ +\S+ +[0-9a-f]{{8}}", l)
+    )
+    end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("   reproducer"))
+    return lines[start:end]
+
+
+# The planted bug.
+
+
+def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
+    result = evalanche("--max-examples", "200", "--seed", "1", "fuzz/planted.nix")
+    assert result.returncode == 1, result.stderr
+    out = result.stdout
+    assert "1 failure signature\n" in out
+    assert "seed        1\n" in out
+    block = block_lines(out, 1)
+    assert block[0].split()[1:3] == ["valid-input", "eval-error"]
+    assert block[1:6] == [
+        "   'builtins.head' called on an empty list",
+        "   option    greeter.banner",
+        "   at        planted.nix:20:55",
+        "   cppnix    exit 1",
+        "   lix       exit 1, list index 0 is out of bounds",
+    ]
+    definitions = block[block.index("   definitions") + 1 :]
+    assert definitions == ["     greeter.enable = true;", "     greeter.hosts = [ ];"]
+    assert out.endswith("exit 1\n")
+
+    (text,) = reproducers(out)
+    assert "# signature " + block[0].split()[3] + " eval-error:" in text
+    assert "# options   none\n" in text
+    assert "# plain     nix-instantiate --eval --strict THIS_FILE" in text
+    messages = {
+        "cppnix": "'builtins.head' called on an empty list",
+        "lix": "list index 0 is out of bounds",
+    }
+    for evaluator in EVALUATORS:
+        run = run_reproducer(text, tmp_path / "repro.nix", evaluator)
+        assert run.returncode == 1, run.stderr
+        assert messages[evaluator.name] in run.stderr
+
+
+def test_planted_bug_json():
+    result = evalanche(
+        "--json", "--max-examples", "100", "--option", "max-call-depth", "5000", "fuzz/planted.nix"
+    )
+    assert result.returncode == 1, result.stderr
+    report = json.loads(result.stdout)
+    assert report["format"] == 1
+    assert report["target"]["source"] == "path-shorthand"
+    assert report["target"]["root"] == os.path.realpath(FIXTURES / "fuzz")
+    assert report["lib"]["source"] == "pinned"
+    assert report["options"] == [{"name": "max-call-depth", "value": "5000"}]
+    assert report["exit"] == 1
+    (failure,) = report["failures"]
+    assert failure["signature"] == {
+        "message": "'builtins.head' called on an empty list",
+        "option": "greeter.banner",
+        "position": "planted.nix:20",
+        "paths": None,
+    }
+    assert failure["foundBy"] is None
+    assert failure["evaluators"]["lix"]["message"] == "list index 0 is out of bounds"
+    assert failure["evaluators"]["cppnix"]["position"] == {
+        "file": "planted.nix",
+        "line": 20,
+        "column": 55,
+    }
+    text = failure["reproducer"]["text"]
+    assert "# options   --option max-call-depth 5000\n" in text
+    assert "--option warn-dirty false --option max-call-depth 5000 THIS_FILE" in text
+
+
+def test_same_seed_gives_the_same_signatures():
+    args = ("--json", "--max-examples", "60", "--jobs", "4", "--seed", "7")
+    reports = [
+        json.loads(evalanche(*args, "fuzz/planted.nix", "fuzz/differs.nix").stdout)
+        for _ in range(2)
+    ]
+    found = [
+        [(f["id"], f["examples"], f["definitions"]) for f in r["failures"]] for r in reports
+    ]
+    assert found[0] == found[1]
+    assert len(found[0]) == 3
+    assert all(r["run"]["seed"] == 7 for r in reports)
+
+
+# Clean targets and expected outcomes.
+
+
+def test_clean_target_exits_0_within_the_budget():
+    start = time.monotonic()
+    result = evalanche("--time-budget", "5", "fuzz/clean.nix")
+    elapsed = time.monotonic() - start
+    assert result.returncode == 0, result.stderr
+    assert "0 failure signatures\n" in result.stdout
+    assert "stopped by --time-budget 5s" in result.stdout
+    assert result.stdout.endswith("exit 0\n")
+    # The budget runs from the end of the baseline, and the baseline and
+    # the schema export take a few seconds.
+    assert elapsed < 30
+
+
+def test_failed_assertions_are_expected():
+    result = evalanche("--max-examples", "60", "--seed", "3", "fuzz/assertions.nix")
+    assert result.returncode == 0, result.stderr
+    assert "0 failure signatures" in result.stdout
+    assert re.search(
+        r"^  assertions  assertion  high-rejection  \d+ percent of \d+ candidates refused$",
+        result.stdout,
+        re.M,
+    )
+
+
+def test_failed_assertion_fails_the_baseline():
+    result = evalanche("fuzz/failing-assertion.nix")
+    assert result.returncode == 2
+    assert "baseline evaluation of `fuzz/failing-assertion.nix` failed" in result.stderr
+    assert "cppnix: assertion-failed" in result.stderr
+    assert "lix: assertion-failed" in result.stderr
+
+
+def test_option_reaches_both_baselines():
+    assert evalanche("--max-examples", "5", "fuzz/warns.nix").returncode == 0
+    result = evalanche("--option", "abort-on-warn", "true", "fuzz/warns.nix")
+    assert result.returncode == 2
+    assert "cppnix: eval-error" in result.stderr
+    assert "lix: eval-error" in result.stderr
+
+
+# Classes beyond `eval-error`.
+
+
+def test_cross_check_records_a_differential_signature(tmp_path):
+    result = evalanche("--max-examples", "100", "fuzz/differs.nix")
+    assert result.returncode == 1, result.stderr
+    out = result.stdout
+    assert "2 failure signatures, 1 found by cross-check\n" in out
+    first = block_lines(out, 1)
+    second = block_lines(out, 2)
+    differential = second[0].split()[3]
+    assert first[0].split()[1:3] == ["valid-input", "eval-error"]
+    assert f"   lix       different outcome, see differential {differential}" in first
+    assert second[0].split()[1:3] == ["differential", "eval-error"]
+    assert "   found by valid-input" in second
+    assert "   cppnix    exit 1, eval-error" in second
+    assert "   lix       exit 0, success" in second
+    text = reproducers(out)[1]
+    assert "# expected  eval-error on CppNix 2.36.0, success on Lix 2.95.4" in text
+    codes = {e.name: run_reproducer(text, tmp_path / "repro.nix", e).returncode for e in EVALUATORS}
+    assert codes == {"cppnix": 1, "lix": 0}
+
+
+def test_timeout_signs_with_the_defined_paths():
+    result = evalanche("--eval-timeout", "1", "--max-examples", "10", "--jobs", "2", "fuzz/spin.nix")
+    assert result.returncode == 1, result.stderr
+    block = block_lines(result.stdout, 1)
+    assert block[0].split()[1:3] == ["valid-input", "timeout"]
+    assert "   paths     spin.enable" in block
+    assert "   lix       same" in block
+    assert block[block.index("   definitions") + 1 :] == ["     spin.enable = true;"]
+
+
+# Signatures and limits without an evaluator.
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalised"),
+    [
+        ("attribute 'a' missing", "attribute <name> missing"),
+        ("'builtins.head' called on an empty list", "'builtins.head' called on an empty list"),
+        (
+            "integer overflow in multiplying 9223372036854775807 * 1000",
+            "integer overflow in multiplying <int> * <int>",
+        ),
+        ("cannot read /nix/store/" + "a" * 32 + "-source/x.nix", "cannot read <store-path>"),
+        ("bad value 1.5 for /fix/dir/file", "bad value <float> for <fixture>/file"),
+        ("The option `a.b' is used 2 times", "The option `a.b' is used <int> times"),
+        ("\x1b[35;1m0\x1b[0m out of \x1b]8;;file://host/x#1\x1b\\a\x1b]8;;\x1b\\", "<int> out of a"),
+    ],
+)
+def test_normalise(raw, normalised):
+    assert signature.normalise(raw, "/nix/store", "/fix/dir") == normalised
+
+
+def test_signature_ids():
+    a = signature.Signature("valid-input", "eval-error", "m", "o", "f.nix:1")
+    assert a.id == signature.Signature("valid-input", "eval-error", "m", "o", "f.nix:1").id
+    assert re.fullmatch(r"[0-9a-f]{8}", a.id)
+    assert a.id != signature.Signature("valid-input", "eval-error", "m", "o", "f.nix:2").id
+    paths = signature.Signature("valid-input", "timeout", paths=("a", "b"))
+    assert paths.components()[-1] == ("paths", "a\nb")
+
+
+def test_parse_option():
+    assert signature.parse_option('a."b.c".d') == ("a", "b.c", "d")
+    assert signature.parse_option("users.users.alice.shell") == ("users", "users", "alice", "shell")
+
+
+def baseline(elapsed: float, rss: int) -> Baseline:
+    result = RawResult(
+        evaluator="cppnix",
+        argv=(),
+        exit_code=0,
+        signal=None,
+        timed_out=False,
+        output_limited=False,
+        elapsed=elapsed,
+        peak_rss=rss,
+        stdout="",
+        stderr="",
+        stdout_truncated=False,
+        stderr_truncated=False,
+        error=None,
+        messages=0,
+        line_limit_exceeded=False,
+        strays=False,
+        pgid=0,
+    )
+    return Baseline((BaselineResult(result, Outcome.SUCCESS),))
+
+
+def test_derived_limits():
+    assert derive_limits(baseline(0.1, 50 * 2**20)) == harness.Limits(10.0, "256M")
+    assert derive_limits(baseline(3.0, 600 * 2**20)) == harness.Limits(30.0, "1216M")
+    assert derive_limits(baseline(0.1, 0), 2.5, "none") == harness.Limits(2.5, None)
+    assert derive_limits(baseline(0.1, 0), None, "1G").heap == "1G"

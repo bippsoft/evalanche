@@ -3,6 +3,10 @@
 `classify` checks the classes in a fixed order and the first match wins.
 The order and the recognised shapes were measured on CppNix 2.36.0 and Lix
 2.95.4 at nixpkgs `2786a2a`.
+
+`expected-error` is the class of an error that an `expect` hint entry
+matches, checked in place of `eval-error`. Hints are not loaded yet, so
+`classify` does not assign it, and the fuzz loop treats it like `rejected`.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ class Outcome(enum.Enum):
     REJECTED = "rejected"
     ASSERTION_FAILED = "assertion-failed"
     COVERAGE_GAP = "coverage-gap"
+    EXPECTED_ERROR = "expected-error"
     EVAL_ERROR = "eval-error"
     CRASH = "crash"
 
@@ -66,6 +71,7 @@ EXPECTED = frozenset(
         Outcome.REJECTED,
         Outcome.ASSERTION_FAILED,
         Outcome.COVERAGE_GAP,
+        Outcome.EXPECTED_ERROR,
     }
 )
 

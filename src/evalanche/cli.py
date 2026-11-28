@@ -8,13 +8,16 @@ the target loads and `--strict` refuses an entry of the coverage list.
 import argparse
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from evalanche import __version__, coverage, harness, strategies, targets
+from evalanche import __version__, coverage, fuzz, harness, report, strategies, targets
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
+from evalanche.signature import VALID_INPUT
 
 EXIT_OK = 0
 EXIT_FAILURES = 1
@@ -22,6 +25,7 @@ EXIT_ERROR = 2
 EXIT_STRICT = 3
 
 PROPERTIES = ("valid-input", "merge", "differential")
+IMPLEMENTED = ("valid-input",)
 
 DEFAULT_FINGERPRINT_DEPTH = 3
 SCHEMA_OUTPUT_LIMIT = 2**30
@@ -61,6 +65,32 @@ def positive_float(value: str) -> float:
     return number
 
 
+def heap_size(value: str) -> str:
+    if value == "none" or re.fullmatch(r"[1-9][0-9]*[KMGkmg]?", value):
+        return value
+    raise argparse.ArgumentTypeError(
+        f"expected a size such as 512M or `none`, got `{value}`"
+    )
+
+
+def percentage(value: str) -> float:
+    number = float(value)
+    if not 0 <= number <= 100:
+        raise argparse.ArgumentTypeError(f"expected a percentage from 0 to 100, got {value}")
+    return number
+
+
+def seed(value: str) -> int:
+    number = int(value)
+    if not 0 <= number < 2**64:
+        raise argparse.ArgumentTypeError(f"expected an integer from 0 to 2^64 - 1, got {value}")
+    return number
+
+
+def default_jobs() -> int:
+    return max(1, min(4, os.cpu_count() or 1))
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(
         prog="evalanche",
@@ -85,10 +115,56 @@ def parser() -> argparse.ArgumentParser:
     json_flag = argparse.ArgumentParser(add_help=False)
     json_flag.add_argument("--json", action="store_true", help="print JSON")
 
+    option_flag = argparse.ArgumentParser(add_help=False)
+    option_flag.add_argument(
+        "--option",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("NAME", "VALUE"),
+        help="pass a Nix setting to both evaluators after the fixed settings, repeatable",
+    )
+
     run_flags = argparse.ArgumentParser(add_help=False)
-    run_flags.add_argument("--time-budget", type=positive_float, metavar="SECONDS")
-    run_flags.add_argument("--max-examples", type=positive_int, metavar="N")
-    run_flags.add_argument("--jobs", type=positive_int, metavar="N")
+    run_flags.add_argument(
+        "--time-budget",
+        type=positive_float,
+        metavar="SECONDS",
+        help="wall clock from the end of the baseline to the report",
+    )
+    run_flags.add_argument(
+        "--max-examples",
+        type=positive_int,
+        metavar="N",
+        help=f"examples to generate, {fuzz.DEFAULT_MAX_EXAMPLES} by default "
+        "when no --time-budget is given",
+    )
+    run_flags.add_argument(
+        "--jobs",
+        type=positive_int,
+        metavar="N",
+        help="evaluations to run at once, up to 4 by default",
+    )
+    run_flags.add_argument(
+        "--eval-timeout",
+        type=positive_float,
+        metavar="SECONDS",
+        help="timeout of one evaluation, derived from the baseline by default",
+    )
+    run_flags.add_argument(
+        "--heap",
+        type=heap_size,
+        metavar="SIZE",
+        help="heap cap of one evaluation, or `none`, derived from the baseline by default",
+    )
+    run_flags.add_argument(
+        "--rejection-threshold",
+        type=percentage,
+        default=fuzz.DEFAULT_REJECTION_THRESHOLD,
+        metavar="PERCENT",
+        help="refusal rate above which a path gets a high-rejection coverage entry, "
+        f"{fuzz.DEFAULT_REJECTION_THRESHOLD:g} by default",
+    )
 
     run_flags.add_argument(
         "--property",
@@ -123,8 +199,14 @@ def parser() -> argparse.ArgumentParser:
     commands = top.add_subparsers(dest="command", metavar="COMMAND")
     fuzz_parser = commands.add_parser(
         "fuzz",
-        parents=[target_args, evaluator_flags, run_flags, schema_flags, json_flag],
+        parents=[target_args, evaluator_flags, option_flag, run_flags, schema_flags, json_flag],
         help="fuzz one target",
+    )
+    fuzz_parser.add_argument(
+        "--seed",
+        type=seed,
+        metavar="N",
+        help="seed the buffers that examples are drawn from, from os.urandom by default",
     )
     fuzz_parser.add_argument(
         "--strict",
@@ -133,7 +215,7 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "replay",
-        parents=[evaluator_flags, run_flags, json_flag],
+        parents=[evaluator_flags, option_flag, run_flags, json_flag],
         help="replay recorded failures",
     )
     list_parser = commands.add_parser(
@@ -147,7 +229,7 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "schema",
-        parents=[target_args, evaluator_flags, schema_flags],
+        parents=[target_args, evaluator_flags, option_flag, schema_flags],
         help="print the option tree of a target as JSON",
     )
     return top
@@ -167,6 +249,7 @@ def error(kind: str, message: str) -> int:
 
 
 def not_implemented(what: str) -> int:
+    """A command or property that is not built yet, reported as exit 2."""
     return error("not implemented", what)
 
 
@@ -208,7 +291,16 @@ def run_list(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def user_options(args: argparse.Namespace) -> tuple[tuple[str, str], ...]:
+    return tuple((name, value) for name, value in args.option)
+
+
 def run_fuzz(args: argparse.Namespace) -> int:
+    properties = list(dict.fromkeys(args.property)) or [VALID_INPUT]
+    for name in properties:
+        if name not in IMPLEMENTED:
+            return not_implemented(f"property `{name}`")
+    options = user_options(args)
     target = targets.from_arguments(args.target, args.file)
     chosen = evaluators(args)
     loaded = targets.load(chosen[0], target)
@@ -216,13 +308,15 @@ def run_fuzz(args: argparse.Namespace) -> int:
         f"target {loaded.name}: kind {loaded.kind}, lib {describe_lib(loaded)}",
         file=sys.stderr,
     )
-    baseline = targets.baseline(chosen, loaded)
+    baseline = targets.baseline(chosen, loaded, options)
     if not baseline.ok:
         raise targets.TargetError(
             f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
         )
     print(f"baseline evaluation passed\n{baseline.describe()}", file=sys.stderr)
-    schema = json.loads(export_schema(evaluator(args, CPPNIX.name), loaded, args.fingerprint_depth))
+    deadline = None if args.time_budget is None else time.monotonic() + args.time_budget
+    cppnix = evaluator(args, CPPNIX.name)
+    schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
     entries = coverage.build(strategies.Analysis(schema))
     noun = "option" if len(entries) == 1 else "options"
     print(f"coverage, {len(entries)} {noun} without full strategy", file=sys.stderr)
@@ -232,7 +326,63 @@ def run_fuzz(args: argparse.Namespace) -> int:
     if args.strict and blocking:
         error("strict", f"{len(blocking)} coverage entries, stopping before the first evaluation")
         return EXIT_STRICT
-    return not_implemented("`fuzz` stops after the coverage list")
+
+    limits = fuzz.derive_limits(baseline, args.eval_timeout, args.heap)
+    print(
+        f"limits: timeout {limits.timeout:g} s, heap {limits.heap or 'no cap'}",
+        file=sys.stderr,
+    )
+    max_examples = args.max_examples
+    if max_examples is None and args.time_budget is None:
+        max_examples = fuzz.DEFAULT_MAX_EXAMPLES
+    settings = fuzz.Settings(
+        limits=limits,
+        options=options,
+        jobs=args.jobs or default_jobs(),
+        max_examples=max_examples,
+        deadline=deadline,
+        rejection_threshold=args.rejection_threshold,
+        seed=args.seed if args.seed is not None else fuzz.new_seed(),
+    )
+    fuzzer = fuzz.Fuzzer(loaded, schema, entries, chosen, settings)
+    try:
+        run = fuzzer.execute()
+    except fuzz.InternalError:
+        return internal_error(fuzzer)
+    if run.failures:
+        code = EXIT_FAILURES
+    elif args.strict and run.high_rejection:
+        error("strict", f"{len(run.high_rejection)} high-rejection coverage entries")
+        code = EXIT_STRICT
+    else:
+        code = EXIT_OK
+    context = report.Context(
+        loaded=loaded,
+        versions={e.name: report.version_number(e.version()) for e in chosen},
+        properties=properties,
+        options=options,
+        limits=limits,
+        entries=entries,
+        run=run,
+        signer=fuzzer.signer,
+        time_budget=args.time_budget,
+        max_examples=max_examples,
+        assertions=fuzzer.assertions,
+        exit=code,
+    )
+    sys.stdout.write(report.render(context, args.json))
+    return code
+
+
+def internal_error(fuzzer: fuzz.Fuzzer) -> int:
+    """Report the result that blamed evalanche and stop with exit 2."""
+    candidate, evaluated = fuzzer.internal
+    message = report.raw_message(evaluated) or report.status(evaluated)
+    return error(
+        "internal error",
+        f"{evaluated.result.evaluator} blamed the generated module\n"
+        f"{message}\n\n{candidate.text}",
+    )
 
 
 def evaluator(args: argparse.Namespace, name: str) -> Evaluator:
@@ -244,11 +394,16 @@ def run_schema(args: argparse.Namespace) -> int:
     target = targets.from_arguments(args.target, args.file)
     cppnix = evaluator(args, CPPNIX.name)
     loaded = targets.load(cppnix, target)
-    sys.stdout.write(export_schema(cppnix, loaded, args.fingerprint_depth))
+    sys.stdout.write(export_schema(cppnix, loaded, args.fingerprint_depth, user_options(args)))
     return EXIT_OK
 
 
-def export_schema(cppnix: Evaluator, loaded: targets.LoadedTarget, depth: int) -> str:
+def export_schema(
+    cppnix: Evaluator,
+    loaded: targets.LoadedTarget,
+    depth: int,
+    options: tuple[tuple[str, str], ...] = (),
+) -> str:
     """The schema JSON of a loaded target, exported under CppNix."""
     target = loaded.target
     # A large target takes minutes and hundreds of megabytes to export, so
@@ -261,6 +416,7 @@ def export_schema(cppnix: Evaluator, loaded: targets.LoadedTarget, depth: int) -
             ),
             limits=harness.Limits(timeout=None, heap=None),
             store=loaded.store_option(),
+            options=options,
             json=True,
             output_limit=SCHEMA_OUTPUT_LIMIT,
         )

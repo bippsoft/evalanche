@@ -215,7 +215,10 @@ def test_lambdas_and_stubs_print_in_parentheses_in_lists():
 
 def test_module_text_marks_the_file(tmp_path):
     text = module_text(Attrs((("a", Int(1)),)), 3)
-    assert text == '{\n  _file = "<evalanche-generated-3>";\n  config = {\n    a = 1;\n  };\n}\n'
+    assert text == (
+        'target:\n{ ... }:\n{\n  _file = "<evalanche-generated-3>";\n'
+        "  config = {\n    a = 1;\n  };\n}\n"
+    )
     paths = write_modules(tmp_path, [Attrs(), Attrs()])
     assert [Path(p).name for p in paths] == ["generated-0.nix", "generated-1.nix"]
     assert all(p == os.path.realpath(p) for p in paths)
@@ -457,7 +460,7 @@ def check_expression(fixture: Path, candidates: list[tuple[str, list[str]]], cat
     return (
         f"let\n  lib = import {pinned_lib()};\n"
         "  check = m: fs: let\n"
-        f"    e = lib.evalModules {{ modules = [ {os.path.realpath(fixture)} (/. + m) ]; }};\n"
+        f"    e = lib.evalModules {{ modules = [ {os.path.realpath(fixture)} (import (/. + m) null) ]; }};\n"
         "  in builtins.deepSeq (map (f: f e.config) fs) true;\n"
         "in [\n" + "".join(f"  {c}\n" for c in calls) + "]\n"
     )
@@ -525,7 +528,7 @@ def test_generated_sources_classify_parse_errors(evaluator, tmp_path):
     def evaluate(path: str):
         driver = tmp_path / "driver.nix"
         driver.write_text(
-            f"((import {pinned_lib()}).evalModules {{ modules = [ {target} (/. + {string(path)}) ]; }})"
+            f"((import {pinned_lib()}).evalModules {{ modules = [ {target} (import (/. + {string(path)}) null) ]; }})"
             ".config.a\n"
         )
         result = run(evaluator, harness.File(driver))

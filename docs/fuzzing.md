@@ -1,0 +1,181 @@
+# Fuzzing
+
+`evalanche fuzz TARGET` runs the `valid-input` property against one target.
+The property holds when every generated configuration that passes its option
+types evaluates without a bug-candidate outcome. The decisions come from #9
+for the loop, #14 for signatures and the report, #16 for outcome classes and
+limits, #39 for `--option` and #20 for the seed. The code is split across four
+modules.
+
+- **`src/evalanche/fuzz.py`**: the loop, the derived limits and the rejection
+  counts.
+- **`src/evalanche/signature.py`**: message normalisation, target frames,
+  placeholder paths and signature ids.
+- **`src/evalanche/reproducer.py`**: the reproducer file.
+- **`src/evalanche/report.py`**: the human report and the JSON report.
+
+## Run
+
+A run has four stages.
+
+1. The target loads, and the baseline evaluates it with no generated
+   definitions under both evaluators, with 60 s and no heap cap. Any class
+   other than `success` is a target error with exit 2. When the target
+   declares `options.assertions`, the evaluation checks them with
+   `lib.asserts.checkAssertWarn`, so a failed assertion also fails the
+   baseline.
+2. The schema is exported, the coverage list is printed, and `--strict`
+   stops here with exit 3 when the list has an entry.
+3. Generated modules are evaluated under CppNix until `--max-examples` or
+   `--time-budget` stops generation. Each signature is then shrunk.
+4. Each shrunk example runs once under Lix, and the report is printed.
+
+Without either flag a run stops after 1000 examples. `--time-budget` is wall
+clock from the end of the baseline, so the schema export, generation,
+shrinking and the Lix cross-check all count toward it.
+
+## Loop
+
+Hypothesis stops generating soon after its first failure, so the loop does
+not use the `@given` engine for exploration. It draws random 8192-byte
+buffers from a `random.Random` seeded with the run seed and passes each to
+`fuzz_one_input`. Each buffer is drawn once without evaluating, the drawn
+candidates are evaluated `--jobs` at a time, and results are consumed in
+buffer order. A buffer whose candidate is a bug candidate goes through
+`fuzz_one_input` once more, and this time the test body raises, so
+Hypothesis saves the choice sequence in the in-memory example database.
+`.hypothesis/` is never written.
+
+A second call of the same test with `Phase.reuse` and `Phase.shrink` replays
+the saved failures and shrinks one example per signature. Hypothesis groups
+failures by exception class and raise site, so each signature gets one
+exception class, created once, and every class is raised from the same line
+outside any `except`. Shrinking runs one evaluation at a time. Classes with
+a message shrink on the full signature, and classes without one shrink on
+the class alone.
+
+Every result is cached by its generated text. A case that Hypothesis replays
+never runs twice, and a replay always fails the same way. The shrink pass
+takes its random generator from the run seed too, so the same seed with
+`--max-examples` and no `--time-budget` gives the same signatures and the
+same shrunk examples. `--seed N` sets the seed, and without it the seed comes
+from `os.urandom`. The report prints it either way.
+
+Each generated file is `target: { ... }: { _file = ...; config = ...; }`, and
+the evaluation applies it to the normalised target, so generated text is
+evaluated where `target` is bound. The file paths are passed to `classify`
+as `generated_sources`.
+
+When the target declares `options.assertions`, the generator draws no value
+for `assertions` and `warnings`, since they are the inputs of the check and
+random values there would only test `checkAssertWarn`.
+
+## Limits
+
+The fuzzing timeout is the larger of 10 s and 10 times the slower baseline.
+The heap cap is the larger of `256M` and twice the larger baseline peak RSS,
+rounded up to 64 MiB. `--eval-timeout SECONDS` and `--heap SIZE` replace the
+derived values, and `--heap none` drops the cap. The Lix cross-check uses the
+same limits.
+
+A `timeout` from a parallel batch is rerun once alone at the same timeout and
+kept only when it times out again. Otherwise the rerun's result stands.
+Shrinking runs alone and needs no rerun.
+
+When the budget is nearly spent, the next evaluation gets the remaining time
+as its timeout. If that shortened evaluation times out it is discarded and
+the run stops generating. A signature whose shrinking was cut short reports
+its smallest example so far and is marked `not fully shrunk`.
+
+## Outcomes in the loop
+
+`success`, `rejected`, `assertion-failed`, `coverage-gap` and
+`expected-error` are expected and never form a signature. `classify` does
+not assign `expected-error` until hints land in #43, and the loop treats it
+like `rejected`. `internal-error` stops the run with exit 2 and prints the
+generated module that caused it. Every other class forms a signature.
+
+The coverage paths passed to `classify` are the entries whose consequence is
+`no default, configs reading it fail`. The option in the error is turned into
+placeholder form with the schema before it is compared.
+
+A `high-rejection` entry is added after the run for each declared path that
+more than `--rejection-threshold` percent of the candidates defining it got
+refused, once 20 candidates defined it. The default is 10 percent. The refused
+path is the one named in the type-check, read-only, conflict or `uniq`
+message. Each failed assertion message gets an entry with the path
+`assertions` in the same way, counted against the candidates that reached the
+check. With `--strict`, a `high-rejection` entry makes the run exit 3 at the
+end unless a failure was found, which exits 1.
+
+## Signatures
+
+A class with a message signs with the normalised CppNix message, the option
+from the innermost `while evaluating the option` frame in placeholder form,
+and the innermost target frame as `file:line`. `timeout`, `out-of-memory`,
+`output-limit`, `crash`, and `stack-overflow` without an error line sign with
+the sorted declared option paths that the shrunk example defines.
+
+Normalisation strips colour codes and OSC 8 hyperlinks, which Lix 2.95.4 puts
+around attribute names in printed values and which carry the host name. It
+then replaces store paths with `<store-path>`, the fixture directory with
+`<fixture>`, quoted tokens with `<name>`, and numbers with `<float>` and
+`<int>`. A quoted builtin name such as `'builtins.head'` and a code span such
+as an option path in `` `a.b' `` stay as they are.
+
+A target frame is a frame whose canonical file lies under the target root
+and outside the root of the lib in use. The root is the flake directory in the
+store, the directory of a target file, or the common parent of shorthand
+modules. The pinned lib and `inputs.nixpkgs.lib` have a known root, and a lib
+the target brings itself does not.
+
+The id is the first 8 hex digits of sha256 over the scheme version and the
+components, each written `name=value` and joined by NUL bytes.
+
+When Lix gives a different class for a shrunk example, the run records a
+`differential` signature with `foundBy` set to `valid-input`. Its components
+are the `valid-input` components plus `lixOutcome`. This is a stand-in until
+#21 settles the differential property.
+
+## Report
+
+The human report goes to stdout after the run, and progress goes to stderr.
+The header names the target, root, lib, evaluators, host, properties,
+`--option` overrides, limits, the run and the seed. The coverage list follows,
+then one block per signature in order of first appearance, with cross-check
+signatures last.
+
+With no corpus yet (#20), each block prints its reproducer text in place of
+the `repro` path, indented by five spaces. The text can be pasted into a file
+as it is. `--json` prints one document with `format: 1`, which follows #14
+and adds `options`, `limits`, `run.seed`, and `shrunk` on each failure.
+`reproducer.file` is `null`.
+
+## Reproducers
+
+A reproducer binds `target`, binds the generated modules with their `_file`
+names, and evaluates the configuration without `_module`, with
+`checkAssertWarn` when the target declares assertions. The `run` line is the
+isolated command from #39 with the nine fixed settings and the user
+overrides, and the `plain` line reads the host configuration.
+
+- **Path shorthand**: the module paths, with the pinned lib fetched by
+  `builtins.fetchTarball` from the pinned rev and its NAR hash. When the
+  store already holds that source, as it does on a host that has run
+  evalanche, nothing is downloaded.
+- **Target file**: `(import /abs/targets.nix).<name>`, with the pinned lib
+  as fallback when the target sets no `lib`.
+- **Flake target**: `(builtins.getFlake "<ref>").evalancheTargets.<name>`. A
+  local ref is the absolute path, and a remote ref is the locked `path:` ref
+  of its store copy, which only resolves on the host that ran the fuzzer.
+
+## Checks
+
+`checks.<system>.fuzz` runs `tests/test_fuzz.py` with a private store. The
+pinned nixpkgs source is added to that store under the name `source`, which
+is the path `fetchTarball` looks for, so the reproducers run offline in the
+sandbox. The fixtures in `tests/fixtures/fuzz` are a planted `head` of an
+empty list, a clean module, a throw that only CppNix reaches, a loop that
+times out, a failing assertion with generated input, a failing assertion in
+the baseline, and a baseline warning that `--option abort-on-warn true`
+turns into an error.

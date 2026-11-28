@@ -33,12 +33,15 @@ reproducer, so it has to be readable as well as exact.
 - **Path literals** print as `(/. + "<path>")`, which survives spaces.
 
 A generated module is
-`{ _file = "<evalanche-generated-N>"; config = { ... }; }`. Putting the
-definitions under `config` keeps an option named `imports` or `options` an
-option. `write_modules` writes the modules of one candidate to
-`generated-N.nix` files and returns their real paths. Those paths are the
-`generated_sources` that `outcome.classify` takes, since a parse error names
-the file and not `_file`.
+`{ ... }: { _file = "<evalanche-generated-N>"; config = { ... }; }`, a function
+of its module arguments so that hint values in #43 can read `pkgs` and
+`config`. Putting the definitions under `config` keeps an option named
+`imports` or `options` an option. A generated file holds `target: <module>`,
+and the evaluation applies it to the target, so every generated text is
+evaluated where `target` is bound. `write_modules` writes the files of one
+candidate as `generated-N.nix` and returns their real paths. Those paths are
+the `generated_sources` that `outcome.classify` takes, since a parse error
+names the file and not `_file`.
 
 ## Classification
 

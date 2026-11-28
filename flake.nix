@@ -26,11 +26,14 @@
       };
 
       # `EVALANCHE_PINNED_LIB` is the `lib` that targets use when they do not
-      # bring their own.
+      # bring their own. Reproducers fetch the same source as a tarball by
+      # its rev and NAR hash.
       evaluatorEnv = pkgs: {
         EVALANCHE_CPPNIX_BIN = "${(evaluators pkgs).cppnix}/bin";
         EVALANCHE_LIX_BIN = "${(evaluators pkgs).lix}/bin";
         EVALANCHE_PINNED_LIB = "${nixpkgs}/lib";
+        EVALANCHE_PINNED_REV = nixpkgs.rev;
+        EVALANCHE_PINNED_NARHASH = nixpkgs.narHash;
       };
 
       dependencies = ps: [ ps.hypothesis ];
@@ -206,6 +209,45 @@
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
                 python3 -m pytest -p no:cacheprovider tests/test_cli.py
+                touch $out
+              '';
+
+          # Run the fuzz loop on the fixtures under both evaluators and run
+          # the reproducers it prints. A reproducer fetches the pinned
+          # nixpkgs by its NAR hash, so the source is added to a private
+          # store first, under the name `fetchTarball` gives it, and nothing
+          # is downloaded.
+          fuzz =
+            pkgs.runCommand "evalanche-fuzz"
+              {
+                nativeBuildInputs = [
+                  evalanche
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./tests/test_fuzz.py
+                    ./tests/fixtures/fuzz
+                  ];
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                cp -r $src/tests tests
+                chmod -R u+w tests
+                export HOME=$TMPDIR/home
+                export NIX_STORE_DIR=$TMPDIR/store
+                export NIX_STATE_DIR=$TMPDIR/state
+                export NIX_LOG_DIR=$TMPDIR/log
+                export NIX_CONF_DIR=$TMPDIR/conf
+                mkdir -p $HOME $NIX_CONF_DIR
+                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
+                  store add --mode nar --name source ${nixpkgs}
+                python3 -m pytest -p no:cacheprovider tests/test_fuzz.py
                 touch $out
               '';
 

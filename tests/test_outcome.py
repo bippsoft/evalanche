@@ -13,8 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 
 from evalanche.evaluators import CPPNIX, LIX, pinned_lib
-from evalanche.harness import Evaluation, Expression, Limits, Message, RawResult, evaluate
-from evalanche.outcome import Kind, Outcome, classify
+from evalanche.harness import Evaluation, Expression, File, Limits, Message, RawResult, evaluate
+from evalanche.outcome import Kind, Outcome, classify, error_text
 
 UNSAFE_EXEC = (("allow-unsafe-native-code-during-evaluation", "true"),)
 HOST_PATH = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
@@ -238,6 +238,17 @@ class CppNixOutcome(OutcomeCases, unittest.TestCase):
 class LixOutcome(OutcomeCases, unittest.TestCase):
     evaluator = LIX
 
+    def test_hyperlinks_are_stripped(self):
+        # Lix 2.95.4 wraps attribute names in printed values in OSC 8 links
+        # that name the host, even under `NO_COLOR=1`.
+        source = self.tmp / "coerce.nix"
+        source.write_text("let x = { alpha = 1; }; in x + 1\n")
+        result = evaluate(Evaluation(LIX, File(source)))
+        self.assertIn("\x1b]8;;file://", result.raw_msg)
+        self.assertEqual(
+            error_text(result), "cannot coerce a set to a string: { alpha = 1; }"
+        )
+
 
 class SyntheticShapes(unittest.TestCase):
     """Shapes measured on hosts or limits these tests do not run."""
@@ -283,9 +294,9 @@ class SyntheticShapes(unittest.TestCase):
         expected = {o for o in Outcome if o.kind is Kind.EXPECTED}
         self.assertEqual(
             {str(o) for o in expected},
-            {"success", "rejected", "assertion-failed", "coverage-gap"},
+            {"success", "rejected", "assertion-failed", "coverage-gap", "expected-error"},
         )
-        self.assertEqual(len(Outcome), 11)
+        self.assertEqual(len(Outcome), 12)
 
 
 if __name__ == "__main__":
