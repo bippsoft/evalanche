@@ -1,7 +1,8 @@
 """Command line entry point.
 
 Exit codes: `0` when no failure was found, `1` when at least one failure
-signature was found, and `2` for a usage error or a target error.
+signature was found, `2` for a usage error or a target error, and `3` when
+the target loads and `--strict` refuses an entry of the coverage list.
 """
 
 import argparse
@@ -12,12 +13,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from evalanche import __version__, harness, targets
+from evalanche import __version__, coverage, harness, strategies, targets
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
 
 EXIT_OK = 0
 EXIT_FAILURES = 1
 EXIT_ERROR = 2
+EXIT_STRICT = 3
 
 PROPERTIES = ("valid-input", "merge", "differential")
 
@@ -87,6 +89,7 @@ def parser() -> argparse.ArgumentParser:
     run_flags.add_argument("--time-budget", type=positive_float, metavar="SECONDS")
     run_flags.add_argument("--max-examples", type=positive_int, metavar="N")
     run_flags.add_argument("--jobs", type=positive_int, metavar="N")
+
     run_flags.add_argument(
         "--property",
         type=property_name,
@@ -118,10 +121,15 @@ def parser() -> argparse.ArgumentParser:
     )
 
     commands = top.add_subparsers(dest="command", metavar="COMMAND")
-    commands.add_parser(
+    fuzz_parser = commands.add_parser(
         "fuzz",
         parents=[target_args, evaluator_flags, run_flags, schema_flags, json_flag],
         help="fuzz one target",
+    )
+    fuzz_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit before the first evaluation when the coverage list has an entry",
     )
     commands.add_parser(
         "replay",
@@ -214,7 +222,17 @@ def run_fuzz(args: argparse.Namespace) -> int:
             f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
         )
     print(f"baseline evaluation passed\n{baseline.describe()}", file=sys.stderr)
-    return not_implemented("`fuzz` stops after the baseline evaluation")
+    schema = json.loads(export_schema(evaluator(args, CPPNIX.name), loaded, args.fingerprint_depth))
+    entries = coverage.build(strategies.Analysis(schema))
+    noun = "option" if len(entries) == 1 else "options"
+    print(f"coverage, {len(entries)} {noun} without full strategy", file=sys.stderr)
+    for entry in entries:
+        print(f"  {entry.line()}", file=sys.stderr)
+    blocking = coverage.blocking(entries)
+    if args.strict and blocking:
+        error("strict", f"{len(blocking)} coverage entries, stopping before the first evaluation")
+        return EXIT_STRICT
+    return not_implemented("`fuzz` stops after the coverage list")
 
 
 def evaluator(args: argparse.Namespace, name: str) -> Evaluator:
@@ -226,13 +244,20 @@ def run_schema(args: argparse.Namespace) -> int:
     target = targets.from_arguments(args.target, args.file)
     cppnix = evaluator(args, CPPNIX.name)
     loaded = targets.load(cppnix, target)
+    sys.stdout.write(export_schema(cppnix, loaded, args.fingerprint_depth))
+    return EXIT_OK
+
+
+def export_schema(cppnix: Evaluator, loaded: targets.LoadedTarget, depth: int) -> str:
+    """The schema JSON of a loaded target, exported under CppNix."""
+    target = loaded.target
     # A large target takes minutes and hundreds of megabytes to export, so
     # the export runs without a timeout or a heap cap.
     result = harness.evaluate(
         harness.Evaluation(
             cppnix,
             harness.Expression(
-                targets.schema_expression(loaded.locked, args.fingerprint_depth)
+                targets.schema_expression(loaded.locked, depth)
             ),
             limits=harness.Limits(timeout=None, heap=None),
             store=loaded.store_option(),
@@ -248,8 +273,7 @@ def run_schema(args: argparse.Namespace) -> int:
         raise targets.TargetError(
             f"schema export of `{target.name}` failed\n{export_error(result)}"
         )
-    sys.stdout.write(result.stdout)
-    return EXIT_OK
+    return result.stdout
 
 
 def export_error(result: harness.RawResult) -> str:

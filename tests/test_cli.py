@@ -18,7 +18,7 @@ FLAKE = FIXTURES / "flake"
 FLAKE_NIXPKGS = FIXTURES / "flake-nixpkgs"
 SCHEMA = FIXTURES.parent / "schema"
 
-NOT_IMPLEMENTED = "evalanche: not implemented: `fuzz` stops after the baseline"
+NOT_IMPLEMENTED = "evalanche: not implemented: `fuzz` stops after the coverage list"
 
 
 def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
@@ -100,6 +100,23 @@ def test_shorthand_single_module():
     result = evalanche("fuzz", "modules/port.nix")
     assert_baseline_passed(result)
     assert "target modules/port.nix: kind modules, lib pinned" in result.stderr
+
+
+def test_fuzz_prints_the_coverage_list():
+    result = evalanche("fuzz", "modules/port.nix", "modules/custom.nix")
+    assert_baseline_passed(result)
+    assert "coverage, 1 option without full strategy" in result.stderr
+    assert "  odd  odd  unknown-type  left at default" in result.stderr
+
+
+def test_strict_exits_before_the_first_evaluation():
+    result = evalanche("fuzz", "--strict", "modules/custom.nix")
+    assert result.returncode == 3, result.stderr
+    assert "baseline evaluation passed" in result.stderr
+    assert "evalanche: strict: 1 coverage entries, stopping before the first evaluation" in result.stderr
+    clean = evalanche("fuzz", "--strict", "modules/port.nix")
+    assert_baseline_passed(clean)
+    assert "coverage, 0 options without full strategy" in clean.stderr
 
 
 def test_shorthand_several_modules_form_one_target():

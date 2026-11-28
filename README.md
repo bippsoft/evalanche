@@ -52,7 +52,11 @@ the same target forms and `--fingerprint-depth N`, which defaults to 3.
 
 The exit code is `0` when no failure was found, `1` when at least one failure
 was found, and `2` for a usage error or a target error. A target whose
-baseline evaluation fails under either evaluator is a target error.
+baseline evaluation fails under either evaluator is a target error. The exit
+code is `3` when the target loads and `fuzz --strict` refuses the coverage
+list, which happens when any entry other than `high-rejection` is present.
+`fuzz` prints the coverage list on stderr after the baseline, and
+`docs/generation.md` describes its reasons and consequences.
 
 ## Tests
 

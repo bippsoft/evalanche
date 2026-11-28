@@ -211,6 +211,35 @@
 
           # The harness and outcome tests run both evaluators. They read the host store
           # and need only a state directory of their own.
+          # Draw generated modules for every fixture schema and check under
+          # both evaluators that each value passes its type. The evaluations
+          # read the host store and need only a state directory of their own.
+          strategies =
+            pkgs.runCommand "evalanche-strategies"
+              {
+                nativeBuildInputs = [
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./tests/test_strategies.py
+                    ./tests/strategies
+                    ./tests/schema/fixtures
+                    ./tests/constraints/fixture.nix
+                  ];
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                export NIX_STATE_DIR=$TMPDIR/state
+                python3 -m pytest -p no:cacheprovider $src/tests/test_strategies.py
+                touch $out
+              '';
+
           harness =
             pkgs.runCommand "evalanche-harness"
               {

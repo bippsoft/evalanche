@@ -72,7 +72,8 @@ def _printable(x: float) -> bool:
     return math.isfinite(x) and (x == 0.0 or abs(x) >= MIN_NORMAL)
 
 
-# Strategy parameters. #35 turns each of these into a Hypothesis strategy.
+# Strategy parameters. `evalanche.strategies` turns each of these into a
+# Hypothesis strategy.
 
 
 @dataclass(frozen=True)
@@ -146,11 +147,14 @@ class Strings:
 class Paths:
     """Path literals and absolute strings into the fixture directory, as
     `pathWith` allows them. `absolute` and `in_store` follow its payload,
-    and `excluded` holds characters the path may not contain."""
+    and `excluded` holds characters the path may not contain. `store_dir`
+    is the evaluator's `builtins.storeDir`, which a run reads once since
+    `NIX_STORE_DIR` can move it."""
 
     absolute: bool | None
     in_store: bool | None
     excluded: frozenset[str] = frozenset()
+    store_dir: str = STORE_DIR
 
     def accepts(self, x: Any) -> bool:
         if isinstance(x, PurePosixPath):
@@ -162,7 +166,7 @@ class Paths:
         elif isinstance(x, str):
             text = x
             absolute = x.startswith("/")
-            in_store = x.startswith(STORE_DIR + "/")
+            in_store = x.startswith(self.store_dir.rstrip("/") + "/")
         else:
             return False
         if any(c in self.excluded for c in text):

@@ -1,0 +1,354 @@
+"""The value tree and its printer.
+
+Generated values travel as Nix text and never as JSON. The generator builds
+a tree of the nodes below, and `to_nix` is the one printer that renders a
+tree as Nix text. Reproducers print the same text, so a value prints the
+same way in a fuzzing run and in the file a user runs.
+
+A generated module is an attrset with `_file = "<evalanche-generated-N>"`
+and the definitions under `config`. Both evaluators print the `_file` name
+in type-check messages, which tells a rejected generated value apart from a
+target bug. `write_modules` writes the modules to files and returns their
+real paths as `generated_sources`, since a parse error names the file and not
+`_file`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+INT_MIN = -(2**63)
+INT_MAX = 2**63 - 1
+
+# Words that cannot be a bare attribute name. `or` is accepted bare by both
+# evaluators for compatibility, and it is quoted all the same.
+KEYWORDS = frozenset(
+    ("assert", "else", "if", "in", "inherit", "let", "or", "rec", "then", "with")
+)
+BARE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
+
+INDENT = "  "
+
+
+@dataclass(frozen=True)
+class Null:
+    pass
+
+
+@dataclass(frozen=True)
+class Bool:
+    value: bool
+
+
+@dataclass(frozen=True)
+class Int:
+    """A 64-bit signed int."""
+
+    value: int
+
+    def __post_init__(self) -> None:
+        if not INT_MIN <= self.value <= INT_MAX:
+            raise ValueError(f"{self.value} does not fit in 64 bits")
+
+
+@dataclass(frozen=True)
+class Float:
+    """A finite float that is zero or normal, since Nix has no literal for
+    infinity, NaN or a subnormal."""
+
+    value: float
+
+
+@dataclass(frozen=True)
+class Str:
+    """A string without NUL, since neither evaluator accepts NUL in a
+    string literal."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if "\x00" in self.value:
+            raise ValueError("a Nix string cannot hold NUL")
+
+
+@dataclass(frozen=True)
+class PathLiteral:
+    """An absolute path literal, printed as `/. + "<path>"` so that any
+    character survives."""
+
+    path: str
+
+    def __post_init__(self) -> None:
+        if not self.path.startswith("/"):
+            raise ValueError(f"path literal `{self.path}' is not absolute")
+
+
+@dataclass(frozen=True)
+class List:
+    items: tuple[Value, ...] = ()
+
+
+@dataclass(frozen=True)
+class Attrs:
+    """An attrset. `items` keeps the order the generator drew, and the
+    printer keeps it too. Names are unique."""
+
+    items: tuple[tuple[str, Value], ...] = ()
+
+    def __post_init__(self) -> None:
+        names = [name for name, _ in self.items]
+        if len(set(names)) != len(names):
+            raise ValueError(f"duplicate attribute names in {names}")
+
+    def get(self, name: str) -> Value | None:
+        return next((value for key, value in self.items if key == name), None)
+
+
+@dataclass(frozen=True)
+class Lambda:
+    """A function that ignores its argument and returns `body`, or with
+    `if_null` set returns `if_null` for a `null` argument and `body`
+    otherwise."""
+
+    body: Value
+    if_null: Value | None = None
+
+
+@dataclass(frozen=True)
+class StubDerivation:
+    """A `derivation` call that passes `package` and is never built.
+
+    `outputs` is passed to `derivation`, and `main_program` and `shell_path`
+    are added with `//` when set.
+    """
+
+    name: str
+    outputs: tuple[str, ...] = ("out",)
+    main_program: str | None = None
+    shell_path: str | None = None
+
+
+Value = (
+    Null | Bool | Int | Float | Str | PathLiteral | List | Attrs | Lambda | StubDerivation
+)
+
+
+def string(text: str) -> str:
+    """A double-quoted Nix string.
+
+    `${` is escaped so that it stays literal. A raw carriage return is read
+    as a newline by both evaluators, so `\\r` is escaped along with `\\n`
+    and `\\t`. Every other character is written as it is.
+    """
+    out = []
+    for i, c in enumerate(text):
+        if c == "\\":
+            out.append("\\\\")
+        elif c == '"':
+            out.append('\\"')
+        elif c == "$" and text[i + 1 : i + 2] == "{":
+            out.append("\\$")
+        elif c == "\n":
+            out.append("\\n")
+        elif c == "\r":
+            out.append("\\r")
+        elif c == "\t":
+            out.append("\\t")
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
+def attr_name(name: str) -> str:
+    if BARE_NAME.fullmatch(name) and name not in KEYWORDS:
+        return name
+    return string(name)
+
+
+def float_literal(value: float) -> str:
+    """A float as Nix reads it back. Nix needs a digit before the exponent
+    and a `.` in the mantissa, so `1e+16` is written `1.0e+16`."""
+    text = repr(value)
+    sign = ""
+    if text.startswith("-"):
+        sign, text = "-", text[1:]
+    mantissa, _, exponent = text.partition("e")
+    if "." not in mantissa:
+        mantissa += ".0"
+    body = mantissa + (f"e{exponent}" if exponent else "")
+    return f"({sign}{body})" if sign else body
+
+
+def int_literal(value: int) -> str:
+    if value == INT_MIN:
+        # `-9223372036854775808` does not parse, since the literal overflows
+        # before the negation.
+        return f"(-{INT_MAX} - 1)"
+    return f"({value})" if value < 0 else str(value)
+
+
+def _atomic(value: Value) -> bool:
+    """Whether `value` prints as a single token or a bracketed form that
+    needs no parentheses in a list. Negative numbers and path literals
+    print their own parentheses."""
+    return not isinstance(value, Lambda | StubDerivation)
+
+
+def _scalar(value: Value) -> bool:
+    match value:
+        case Null() | Bool() | Int() | Float() | Str() | PathLiteral():
+            return True
+        case List(items) | Attrs(items):
+            return not items
+    return False
+
+
+def _leaves(attrs: Attrs, prefix: tuple[str, ...] = ()) -> Iterable[tuple[tuple[str, ...], Value]]:
+    """Each non-attrset value with its attribute path. A non-empty nested
+    attrset is written as dotted paths, which keeps definitions as short as
+    `services.greeter.enable = true;`. An empty attrset stays a leaf, so a
+    dotted path never shares a prefix with a `name = { ... };` binding."""
+    for name, value in attrs.items:
+        path = (*prefix, name)
+        if isinstance(value, Attrs) and value.items:
+            yield from _leaves(value, path)
+        else:
+            yield path, value
+
+
+def _print(value: Value, level: int) -> str:
+    pad = INDENT * level
+    inner = INDENT * (level + 1)
+    match value:
+        case Null():
+            return "null"
+        case Bool(v):
+            return "true" if v else "false"
+        case Int(v):
+            return int_literal(v)
+        case Float(v):
+            return float_literal(v)
+        case Str(v):
+            return string(v)
+        case PathLiteral(path):
+            return f"(/. + {string(path)})"
+        case List(items):
+            if not items:
+                return "[ ]"
+            parts = [
+                _print(item, level + 1) if _atomic(item) else f"({_print(item, level + 1)})"
+                for item in items
+            ]
+            if all(_scalar(item) for item in items):
+                return "[ " + " ".join(parts) + " ]"
+            return "[\n" + "".join(f"{inner}{part}\n" for part in parts) + f"{pad}]"
+        case Attrs(items):
+            if not items:
+                return "{ }"
+            lines = [
+                f"{inner}{'.'.join(attr_name(n) for n in path)} = {_print(v, level + 1)};\n"
+                for path, v in _leaves(value)
+            ]
+            return "{\n" + "".join(lines) + f"{pad}}}"
+        case Lambda(body, None):
+            return f"_: {_print(body, level)}"
+        case Lambda(body, if_null):
+            branches = [
+                _print(v, level) if _atomic(v) else f"({_print(v, level)})"
+                for v in (if_null, body)
+            ]
+            return f"x: if x == null then {branches[0]} else {branches[1]}"
+        case StubDerivation():
+            return _stub(value)
+    raise TypeError(f"not a value tree node: {value!r}")
+
+
+def _stub(stub: StubDerivation) -> str:
+    args = (
+        f"name = {string(stub.name)}; system = builtins.currentSystem; "
+        'builder = "/bin/sh";'
+    )
+    if stub.outputs != ("out",):
+        args += " outputs = [ " + " ".join(string(o) for o in stub.outputs) + " ];"
+    extra = []
+    if stub.main_program is not None:
+        extra.append(f"meta.mainProgram = {string(stub.main_program)};")
+    if stub.shell_path is not None:
+        extra.append(f"shellPath = {string(stub.shell_path)};")
+    text = f"derivation {{ {args} }}"
+    if extra:
+        text += " // { " + " ".join(extra) + " }"
+    return text
+
+
+def to_nix(value: Value) -> str:
+    """The Nix text for one value."""
+    return _print(value, 0)
+
+
+def generated_file(index: int) -> str:
+    return f"<evalanche-generated-{index}>"
+
+
+def module_text(config: Attrs, index: int) -> str:
+    """A generated module holding `config`, marked with `_file`."""
+    body = _print(config, 1)
+    return f"{{\n{INDENT}_file = {string(generated_file(index))};\n{INDENT}config = {body};\n}}\n"
+
+
+def write_modules(directory: Path, configs: Sequence[Attrs]) -> tuple[str, ...]:
+    """Write one generated module per config into `directory` and return
+    the real path of each file, in order. These paths are the
+    `generated_sources` of an evaluation."""
+    root = Path(os.path.realpath(directory))
+    root.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for index, config in enumerate(configs):
+        path = root / f"generated-{index}.nix"
+        path.write_text(module_text(config, index), encoding="utf-8")
+        paths.append(str(path))
+    return tuple(paths)
+
+
+def from_python(value: Any) -> Value:
+    """A value tree for plain data, as JSON reads it. Used for `enum`
+    values from the schema payload."""
+    match value:
+        case None:
+            return Null()
+        case bool():
+            return Bool(value)
+        case int():
+            return Int(value)
+        case float():
+            return Float(value)
+        case str():
+            return Str(value)
+        case list():
+            return List(tuple(from_python(v) for v in value))
+        case dict():
+            return Attrs(tuple((k, from_python(v)) for k, v in value.items()))
+    raise TypeError(f"no value tree for {value!r}")
+
+
+def to_python(value: Value) -> Any:
+    """Plain Python data for a value tree, for the rules in
+    `evalanche.constraints`. A path literal becomes a `PurePosixPath`, and
+    lambdas and stub derivations stay as nodes."""
+    match value:
+        case Null():
+            return None
+        case Bool(v) | Int(v) | Float(v) | Str(v):
+            return v
+        case PathLiteral(path):
+            return PurePosixPath(path)
+        case List(items):
+            return [to_python(v) for v in items]
+        case Attrs(items):
+            return {k: to_python(v) for k, v in items}
+    return value

@@ -10,6 +10,7 @@ selection arrive in M2.
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c16]: https://github.com/bippsoft/evalanche/issues/16#issuecomment-7245459354
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
+[i35]: https://github.com/bippsoft/evalanche/issues/35
 
 ## Baseline evaluation
 
@@ -71,12 +72,25 @@ The run-owned directory that generated path values point into. It holds a
 file, a subdirectory, a name with a space, and one path that does not exist.
 Settled in [#17][c17].
 
+## Generated module
+
+An attrset of generated definitions marked with
+`_file = "<evalanche-generated-N>"`. Its file path is one of the
+`generated_sources` of an evaluation, so a parse error in it is an internal
+error. Settled in [#16][c16] and built in [#35][i35].
+
 ## Invalid mode
 
 The optional mode that draws near misses at a set rate and expects their
 rejection. The rate is 0 by default and 0.05 when the flag is given without a
 value. A near miss that evaluates without error produces a finding with the
 signature `invalid value accepted`. Settled in [#17][c17].
+
+## No finite value
+
+The coverage reason `no-finite-value`, for a submodule that requires an
+option whose every value contains the submodule again. The generator never
+draws it. Built in [#35][i35].
 
 ## Option selection
 
