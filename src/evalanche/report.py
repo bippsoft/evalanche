@@ -190,6 +190,7 @@ def human(context: Context) -> str:
         f"evalanche {__version__} fuzz {loaded.name}",
         "",
         f"target      {loaded.name} (kind {loaded.kind}, {SOURCES[loaded.source]})",
+        *([f"ref         {loaded.flake_ref}"] if loaded.flake_ref else []),
         f"root        {loaded.root}",
         f"lib         {context.lib_line()}",
         f"evaluators  {context.evaluator('cppnix')}, {context.evaluator('lix')}",
@@ -330,6 +331,7 @@ def to_json(context: Context) -> dict:
             "name": loaded.name,
             "kind": loaded.kind,
             "source": loaded.source,
+            "ref": loaded.flake_ref,
             "root": loaded.root,
         },
         "lib": {

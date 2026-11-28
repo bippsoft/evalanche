@@ -166,8 +166,17 @@ overrides, and the `plain` line reads the host configuration.
 - **Target file**: `(import /abs/targets.nix).<name>`, with the pinned lib
   as fallback when the target sets no `lib`.
 - **Flake target**: `(builtins.getFlake "<ref>").evalancheTargets.<name>`. A
-  local ref is the absolute path, and a remote ref is the locked `path:` ref
-  of its store copy, which only resolves on the host that ran the fuzzer.
+  local ref is the absolute canonical path. A remote ref is the locked
+  original ref, such as `github:owner/repo/<rev>?narHash=...`, which the
+  report also prints on its `ref` line and as `target.ref`.
+
+Loading locks a remote ref with `nix flake metadata` under the caller
+configuration and reads the flake from the locked ref. The locked `url`
+carries the rev, and the NAR hash is added when the evaluator leaves it out,
+which CppNix 2.36.0 does for `git` inputs and Lix 2.95.4 for `github` inputs.
+CppNix 2.36.0 gives a remote flake it has not fetched before a store path
+without writing it to the store, so loading runs `nix flake prefetch` on the
+locked ref. Evaluations still read the `path:` ref of the store copy.
 
 ## Checks
 
@@ -179,3 +188,9 @@ empty list, a clean module, a throw that only CppNix reaches, a loop that
 times out, a failing assertion with generated input, a failing assertion in
 the baseline, and a baseline warning that `--option abort-on-warn true`
 turns into an error.
+
+A remote flake target is tested with a `git+file` repository that the test
+commits from `tests/fixtures/fuzz/remote-flake`. It is locked by rev and NAR
+hash like a `github:` ref and needs no network. A second test reads a flake
+on GitHub at a fixed rev and runs only with `EVALANCHE_NETWORK=1`, since the
+sandbox has no network.

@@ -73,8 +73,7 @@ def target_binding(loaded: targets.LoadedTarget) -> tuple[str, bool]:
         raw = f"(import {path_literal(harness.real_path(target.path))}).{attr_name(target.attr)}"
         fallback = pinned_lib_expression(2)
     elif isinstance(target, targets.FlakeTarget):
-        ref = target.ref if target.ref.startswith("/") else loaded.locked.ref
-        flake = f"(builtins.getFlake {string(ref)})"
+        flake = f"(builtins.getFlake {string(loaded.flake_ref)})"
         raw = f"{flake}.evalancheTargets.{attr_name(target.attr)}"
         if loaded.lib_source == "inputs.nixpkgs":
             fallback = f"{flake}.inputs.nixpkgs.lib"

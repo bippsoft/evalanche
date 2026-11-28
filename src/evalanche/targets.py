@@ -6,7 +6,7 @@ import re
 import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from evalanche import harness, oneshot
 from evalanche.evaluators import Evaluator, pinned_lib
@@ -111,6 +111,11 @@ class LoadedTarget:
     form. `store` is the effective `store` setting of the caller, or None
     when it is `auto`.
 
+    `flake_ref` is the ref a reproducer reads a flake target from. It is
+    the absolute canonical path of a local flake and the locked original
+    ref of a remote flake, such as `github:owner/repo/<rev>?narHash=...`.
+    It is None for other targets.
+
     `root` is the canonical directory that report positions are relative
     to. It is the flake directory in the store, the directory of a target
     file, or the common parent of shorthand modules. `lib_root` is the
@@ -119,6 +124,7 @@ class LoadedTarget:
 
     target: Target
     locked: Target
+    flake_ref: str | None
     store: str | None
     kind: str
     lib_source: str
@@ -311,6 +317,47 @@ def locked_flake_ref(source: dict) -> str:
     return ref
 
 
+def is_local_flake(target: FlakeTarget) -> bool:
+    """A flake given as a path, which `resolve_flake_ref` made absolute."""
+    return target.ref.startswith("/")
+
+
+def flake_command(evaluator: Evaluator, *args: str) -> dict:
+    """Run `nix flake ARGS --json` under the caller configuration."""
+    result = subprocess.run(
+        [str(evaluator.bin_dir() / "nix"), *oneshot.FLAKE_FEATURES, "flake", *args, "--json"],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, NO_COLOR="1", NIX_PATH=""),
+        check=False,
+    )
+    if result.returncode != 0:
+        raise TargetError(error_message(result.stderr))
+    return json.loads(result.stdout)
+
+
+def lock_remote_flake(evaluator: Evaluator, ref: str) -> str:
+    """Lock a remote flake ref and copy its source into the store.
+
+    The locked ref comes from the lock data of `nix flake metadata`. Its
+    `url` carries the rev, but CppNix 2.36.0 leaves `narHash` out of it for
+    `git` inputs and Lix 2.95.4 for `github` inputs, so the NAR hash from
+    `locked` is added when it is missing.
+
+    CppNix 2.36.0 gives a flake that it has not fetched before a store path
+    without writing it to the store, and the `path:` ref that evaluations
+    use would not resolve. `nix flake prefetch` writes it.
+    """
+    metadata = flake_command(evaluator, "metadata", ref)
+    url = metadata["url"]
+    query = urlsplit(url).query
+    if "narHash" not in parse_qs(query):
+        nar_hash = quote(metadata["locked"]["narHash"], safe="")
+        url += f"{'&' if query else '?'}narHash={nar_hash}"
+    flake_command(evaluator, "prefetch", url)
+    return url
+
+
 def effective_store(evaluator: Evaluator) -> str | None:
     """The `store` setting of the caller configuration, or None for `auto`."""
     result = subprocess.run(
@@ -339,8 +386,18 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
     needs settings such as `access-tokens`. Every later evaluation runs
     isolated in the harness and gets the locked target and the store.
     """
+    original = target
     expression = f"{loader()}.loadInfo {target.expression}"
+    flake_ref = None
     if isinstance(target, FlakeTarget):
+        # A remote flake is read from its locked ref, so that the store copy
+        # and the ref a reproducer prints come from one fetch.
+        if is_local_flake(target):
+            flake_ref = target.ref
+        else:
+            flake_ref = lock_remote_flake(evaluator, target.ref)
+            target = target.at(flake_ref)
+            expression = f"{loader()}.loadInfo {target.expression}"
         expression = (
             f"{{ info = {expression}; source = {loader()}.flakeSource "
             f"(builtins.getFlake {nix_string(target.ref)}); }}"
@@ -358,8 +415,9 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
     if info["lib"]["source"] == "pinned":
         lib_root = str(Path(harness.real_path(pinned_lib())).parent)
     return LoadedTarget(
-        target=target,
+        target=original,
         locked=locked,
+        flake_ref=flake_ref,
         store=effective_store(evaluator),
         kind=info["kind"],
         lib_source=info["lib"]["source"],

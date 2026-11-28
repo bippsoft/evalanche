@@ -12,13 +12,14 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from evalanche import harness, signature
+from evalanche import harness, reproducer, signature, targets
 from evalanche.evaluators import EVALUATORS
 from evalanche.fuzz import derive_limits
 from evalanche.harness import RawResult
@@ -145,6 +146,89 @@ def test_same_seed_gives_the_same_signatures():
     assert found[0] == found[1]
     assert len(found[0]) == 3
     assert all(r["run"]["seed"] == 7 for r in reports)
+
+
+# Remote flake targets.
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=evalanche", "-c", "user.email=evalanche@localhost", *args],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+
+
+def test_remote_flake_reproducer_reads_the_locked_ref(tmp_path):
+    """A `git+file` flake stands in for a remote flake, since it is fetched
+    by rev and NAR hash like `github:` and needs no network. The reproducer
+    reads the locked original ref and not the `path:` ref of the store copy."""
+    repo = tmp_path.resolve() / "remote"
+    repo.mkdir()
+    shutil.copy(FIXTURES / "fuzz" / "remote-flake" / "flake.nix", repo)
+    shutil.copy(FIXTURES / "fuzz" / "planted.nix", repo)
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "fixture")
+    rev = git(repo, "rev-parse", "HEAD")
+
+    result = evalanche("--max-examples", "200", "--seed", "1", f"git+file://{repo}#planted")
+    assert result.returncode == 1, result.stderr
+    (ref,) = re.findall(r"^ref +(\S+)$", result.stdout, re.M)
+    assert ref.startswith(f"git+file://{repo}?")
+    assert f"rev={rev}" in ref
+    assert "narHash=sha256-" in ref
+    assert "/nix/store" not in ref and "path:" not in ref
+
+    (text,) = reproducers(result.stdout)
+    assert f"(builtins.getFlake {json.dumps(ref)}).evalancheTargets.planted" in text
+    messages = {
+        "cppnix": "'builtins.head' called on an empty list",
+        "lix": "list index 0 is out of bounds",
+    }
+    for evaluator in EVALUATORS:
+        run = run_reproducer(text, tmp_path / "repro.nix", evaluator)
+        assert run.returncode == 1, run.stderr
+        assert messages[evaluator.name] in run.stderr
+
+    report = json.loads(
+        evalanche("--json", "--max-examples", "200", "--seed", "1", f"git+file://{repo}#planted").stdout
+    )
+    assert report["target"]["ref"] == ref
+
+
+# A flake on GitHub at a fixed rev. The flake check has no network, so this
+# runs only with `EVALANCHE_NETWORK=1`.
+GITHUB_REV = "6187023658e45837b64c2b80593cbf5b311469d3"
+GITHUB_FLAKE = f"github:bippsoft/evalanche/{GITHUB_REV}?dir=tests/fixtures/flake"
+
+
+@pytest.mark.skipif(os.environ.get("EVALANCHE_NETWORK") != "1", reason="needs network")
+def test_github_flake_reproducer_reads_the_locked_ref(tmp_path):
+    cppnix = next(e for e in EVALUATORS if e.name == "cppnix")
+    loaded = targets.load(cppnix, targets.from_flake(f"{GITHUB_FLAKE}#service"))
+    assert loaded.flake_ref.startswith(f"github:bippsoft/evalanche/{GITHUB_REV}?")
+    assert "dir=tests/fixtures/flake" in loaded.flake_ref
+    assert "narHash=sha256-" in loaded.flake_ref
+    assert loaded.locked.ref.startswith("path:/")
+
+    header = reproducer.Header(
+        target=loaded.name,
+        lib="pinned",
+        property="valid-input",
+        signature="none",
+        expected="success on both",
+        options=(),
+    )
+    text = reproducer.render(header, loaded, [], assertions=False)
+    assert f"(builtins.getFlake {json.dumps(loaded.flake_ref)})" in text
+    outputs = set()
+    for evaluator in EVALUATORS:
+        run = run_reproducer(text, tmp_path / "repro.nix", evaluator)
+        assert run.returncode == 0, run.stderr
+        outputs.add(run.stdout.strip())
+    assert outputs == {"{ port = 8080; }"}
 
 
 # Clean targets and expected outcomes.

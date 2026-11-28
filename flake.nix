@@ -216,12 +216,14 @@
           # the reproducers it prints. A reproducer fetches the pinned
           # nixpkgs by its NAR hash, so the source is added to a private
           # store first, under the name `fetchTarball` gives it, and nothing
-          # is downloaded.
+          # is downloaded. `git` builds the `git+file` flake that stands in
+          # for a remote flake, and Lix fetches it with `git`.
           fuzz =
             pkgs.runCommand "evalanche-fuzz"
               {
                 nativeBuildInputs = [
                   evalanche
+                  pkgs.git
                   (pkgs.python3.withPackages (ps: [
                     (ps.toPythonModule evalanche)
                     ps.pytest
@@ -245,6 +247,10 @@
                 export NIX_LOG_DIR=$TMPDIR/log
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
+                # Locking a flake ref reads the global flake registry, which
+                # the sandbox cannot download. CppNix ignores `flake-registry`
+                # in a file that does not enable `flakes` itself.
+                printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
                 ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
                   store add --mode nar --name source ${nixpkgs}
                 python3 -m pytest -p no:cacheprovider tests/test_fuzz.py
