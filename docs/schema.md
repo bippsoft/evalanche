@@ -47,7 +47,8 @@ files. The flake check `checks.<system>.schema` runs the same comparison.
 ## Shape
 
 The top level holds `schemaVersion`, `fingerprintDepth`, `options`,
-`freeformType` and `types`. `options` is the list of root options sorted by
+`freeformType` and `types`. `schemaVersion` is `2`, and it rose from `1` when
+type nodes gained `probes`. `options` is the list of root options sorted by
 path. `freeformType` is the id of the root freeform type or `null`. `types`
 maps each id to a type node.
 
@@ -62,12 +63,21 @@ An option entry has exactly these fields.
 
 A type node carries `name`, `description`, `descriptionClass`,
 `deprecationMessage`, `functor`, `payload`, `hasEmptyValue`,
-`reachesTypeCycle` and `nested`. `functor` is `functor.name`. `payload` keeps
+`reachesTypeCycle`, `probes` and `nested`. `functor` is `functor.name`. `payload` keeps
 the scalars and lists of scalars from `functor.payload`, while `elemType`,
 `modules` and `staticModules` are dropped since types reach the schema through
 `nested`. An enum value that is not a JSON value becomes
 `{ "unserialisable": "<typeOf>" }`. `hasEmptyValue` tells `nonEmptyListOf`
 apart from `listOf` without forcing the empty value.
+
+`probes` holds the results of calling `check` on fixed values, for types that
+share all their metadata and differ only in `check`. It is `{}` except on
+nodes with `functor = "package"`, where it is
+`{ "derivationWithoutShellPath": <bool> }`. The bool is the result of
+`builtins.tryEval (type.check { type = "derivation"; })`, and a caught throw
+counts as `false`. `package` accepts that value and `shellPackage` rejects
+it, which is the only way the export tells them apart. `probes` enters the id,
+so the two types get different ids.
 
 `nested` maps each edge of `nestedTypes` to an id. `either` keeps its `left`
 and `right` edges as `lib` builds them, so `oneOf [ a b c ]` appears as
@@ -117,10 +127,12 @@ pinned revision has such a type, and an infinite recursion cannot be caught by
 The exporter first looks for these cycles with a key that leaves
 `description` out. A node that reaches a cycle gets `description = null` and
 `reachesTypeCycle = true`, and every other node keeps its description. The
-types in the built-in table from #17, which are `ints.*`, `port`, `numbers.*`,
-`nonEmptyListOf`, `nonEmptyStr`, `singleLineStr`, `passwdEntry` and
-`shellPackage`, are not recursive, so they always keep the description that
-the table is checked against. The cost falls on the recursive types, since
+types in the built-in table, which are `ints.*`, `port`, `numbers.*`,
+`nonEmptyStr`, `singleLineStr`, `passwdEntry`, `shellPackage` and `luaInline`,
+are not recursive, so they keep the description that the table is checked
+against. `nonEmptyListOf` keeps its description only when its element does,
+and `nonEmptyListOf json` exports `description = null` with
+`reachesTypeCycle = true`. The table matches it on `hasEmptyValue` instead. The cost falls on the recursive types, since
 `json`, `toml` and the `pkgs.formats` types lose texts such as `"JSON value"`.
 Recovering them would need `builtins.unsafeGetAttrPos`, which the exporter does
 not use.

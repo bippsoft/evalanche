@@ -200,7 +200,24 @@ let
       functor = t.functor.name;
       payload = payloadOf t;
       hasEmptyValue = t.emptyValue ? value;
+      probes = probesOf t;
     };
+
+  # Fixed values whose `check` result tells apart types that share their
+  # metadata. `shellPackage` is `package` with a stricter `check`, and only
+  # the probe separates the two. A throw caught by `tryEval` counts as false.
+  probesOf =
+    t:
+    if t.functor.name == "package" then
+      {
+        derivationWithoutShellPath =
+          let
+            r = builtins.tryEval (t.check { type = "derivation"; });
+          in
+          r.success && r.value;
+      }
+    else
+      { };
 
   idPrefix = t: head (lib.splitString " " t.name);
 
@@ -323,7 +340,7 @@ let
 in
 assert checkTarget;
 {
-  schemaVersion = 1;
+  schemaVersion = 2;
   inherit fingerprintDepth;
   options = root.entries;
   freeformType = if freeform == null then null else freeform.id;

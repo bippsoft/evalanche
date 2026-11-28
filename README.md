@@ -65,6 +65,13 @@ nix develop -c pytest tests
 `nix-instantiate --eval --strict` process with a heap cap and a timeout.
 `tests/test_harness.py` runs its cases under both pinned evaluators.
 
+`src/evalanche/constraints.py` holds the built-in table of constrained types
+such as `ints.between` and `passwdEntry`, verified at the pinned nixpkgs rev.
+`tests/test_constraints.py` exports `tests/constraints/fixture.nix` under both
+evaluators, compares the `lib.types` names with the table's type list, and
+evaluates `check` at each row's bounds and near misses. After a nixpkgs bump
+that changes no row, only `VERIFIED_REV` and the header need the new rev.
+
 The evaluator `bin` directories are passed in `EVALANCHE_CPPNIX_BIN` and
 `EVALANCHE_LIX_BIN`.
 

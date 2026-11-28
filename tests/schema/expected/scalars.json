@@ -9,7 +9,7 @@
         "addCheck"
       ],
       "readOnly": false,
-      "type": "str-abf70477e054",
+      "type": "str-2f268bd837ff",
       "visible": true
     },
     {
@@ -19,7 +19,7 @@
         "anything"
       ],
       "readOnly": false,
-      "type": "anything-51d023822aa9",
+      "type": "anything-ddbda63cf1a3",
       "visible": true
     },
     {
@@ -29,7 +29,7 @@
         "attrs"
       ],
       "readOnly": false,
-      "type": "attrs-ea23dfb96d24",
+      "type": "attrs-2eb7d643f357",
       "visible": true
     },
     {
@@ -39,7 +39,7 @@
         "between"
       ],
       "readOnly": false,
-      "type": "intBetween-31e19e152bf3",
+      "type": "intBetween-ea6ec6d84f10",
       "visible": true
     },
     {
@@ -49,7 +49,7 @@
         "bool"
       ],
       "readOnly": false,
-      "type": "bool-e73c13eed337",
+      "type": "bool-e78fa017c63b",
       "visible": true
     },
     {
@@ -59,7 +59,7 @@
         "boolByOr"
       ],
       "readOnly": false,
-      "type": "boolByOr-6912b17b7f44",
+      "type": "boolByOr-4724dcadfe17",
       "visible": true
     },
     {
@@ -69,7 +69,7 @@
         "commas"
       ],
       "readOnly": false,
-      "type": "separatedString-4a764157ff14",
+      "type": "separatedString-053a15ccc44a",
       "visible": true
     },
     {
@@ -79,7 +79,7 @@
         "custom"
       ],
       "readOnly": false,
-      "type": "even-569779791abb",
+      "type": "even-a30a55891228",
       "visible": true
     },
     {
@@ -89,7 +89,7 @@
         "enum"
       ],
       "readOnly": false,
-      "type": "enum-3e5bf5156a02",
+      "type": "enum-d8670e630586",
       "visible": true
     },
     {
@@ -99,7 +99,7 @@
         "enumNonJson"
       ],
       "readOnly": false,
-      "type": "enum-2707a7f32cb8",
+      "type": "enum-c4579ff118ff",
       "visible": true
     },
     {
@@ -109,7 +109,7 @@
         "envVar"
       ],
       "readOnly": false,
-      "type": "separatedString-8cb89f735a80",
+      "type": "separatedString-3ccddf715007",
       "visible": true
     },
     {
@@ -119,7 +119,7 @@
         "externalPath"
       ],
       "readOnly": false,
-      "type": "path-77c6472cb2c8",
+      "type": "path-278950fb2610",
       "visible": true
     },
     {
@@ -129,7 +129,7 @@
         "fileset"
       ],
       "readOnly": false,
-      "type": "fileset-fe3f7c0c0387",
+      "type": "fileset-ddd74a9847c0",
       "visible": true
     },
     {
@@ -139,7 +139,7 @@
         "float"
       ],
       "readOnly": false,
-      "type": "float-3054a4d9019b",
+      "type": "float-265c18fc9a9a",
       "visible": true
     },
     {
@@ -149,7 +149,7 @@
         "int"
       ],
       "readOnly": false,
-      "type": "int-7dfa1bd6ceff",
+      "type": "int-8beca2739c41",
       "visible": true
     },
     {
@@ -159,7 +159,7 @@
         "internal"
       ],
       "readOnly": false,
-      "type": "int-7dfa1bd6ceff",
+      "type": "int-8beca2739c41",
       "visible": false
     },
     {
@@ -169,7 +169,7 @@
         "json"
       ],
       "readOnly": false,
-      "type": "nullOr-5660c18b8ea9",
+      "type": "nullOr-ee50261b988e",
       "visible": true
     },
     {
@@ -179,7 +179,7 @@
         "lines"
       ],
       "readOnly": false,
-      "type": "separatedString-d6ab1fd71a35",
+      "type": "separatedString-d3161626e342",
       "visible": true
     },
     {
@@ -189,7 +189,7 @@
         "luaInline"
       ],
       "readOnly": false,
-      "type": "luaInline-31d2e42e6039",
+      "type": "luaInline-f6e3f9c8ca50",
       "visible": true
     },
     {
@@ -201,7 +201,7 @@
         "leaf"
       ],
       "readOnly": false,
-      "type": "str-abf70477e054",
+      "type": "str-2f268bd837ff",
       "visible": true
     },
     {
@@ -211,7 +211,7 @@
         "nonEmptyStr"
       ],
       "readOnly": false,
-      "type": "nonEmptyStr-515e4d6ae21f",
+      "type": "nonEmptyStr-b512119ceaf6",
       "visible": true
     },
     {
@@ -221,7 +221,7 @@
         "numBetween"
       ],
       "readOnly": false,
-      "type": "numberBetween-dbbc508b6ca2",
+      "type": "numberBetween-7299c5198499",
       "visible": true
     },
     {
@@ -231,7 +231,7 @@
         "numNonnegative"
       ],
       "readOnly": false,
-      "type": "numberNonnegative-c780529ffff3",
+      "type": "numberNonnegative-30dcf5b7a630",
       "visible": true
     },
     {
@@ -241,7 +241,7 @@
         "numPositive"
       ],
       "readOnly": false,
-      "type": "numberPositive-ecbe548889cb",
+      "type": "numberPositive-806b12bea260",
       "visible": true
     },
     {
@@ -251,7 +251,7 @@
         "number"
       ],
       "readOnly": false,
-      "type": "either-0489809ac20a",
+      "type": "either-989d4b78cfcf",
       "visible": true
     },
     {
@@ -261,7 +261,7 @@
         "optionType"
       ],
       "readOnly": false,
-      "type": "optionType-1fd252404891",
+      "type": "optionType-3d4a8cde2d78",
       "visible": true
     },
     {
@@ -271,7 +271,7 @@
         "package"
       ],
       "readOnly": false,
-      "type": "package-a3a263854630",
+      "type": "package-766eabb05cfc",
       "visible": true
     },
     {
@@ -281,7 +281,7 @@
         "passwdEntry"
       ],
       "readOnly": false,
-      "type": "passwdEntry-9d416e9ccf8b",
+      "type": "passwdEntry-97092a917b87",
       "visible": true
     },
     {
@@ -291,7 +291,7 @@
         "path"
       ],
       "readOnly": false,
-      "type": "path-38671ed73129",
+      "type": "path-36d1d46c1165",
       "visible": true
     },
     {
@@ -301,7 +301,7 @@
         "pathInStore"
       ],
       "readOnly": false,
-      "type": "path-527819e7be48",
+      "type": "path-df65c39a83d4",
       "visible": true
     },
     {
@@ -311,7 +311,7 @@
         "pathWith"
       ],
       "readOnly": false,
-      "type": "path-d705289c438f",
+      "type": "path-f03745d61af1",
       "visible": true
     },
     {
@@ -321,7 +321,7 @@
         "pkgs"
       ],
       "readOnly": false,
-      "type": "pkgs-57919104706b",
+      "type": "pkgs-7973442a173a",
       "visible": true
     },
     {
@@ -331,7 +331,7 @@
         "port"
       ],
       "readOnly": false,
-      "type": "unsignedInt16-f6993a7e290e",
+      "type": "unsignedInt16-ee258775b8af",
       "visible": true
     },
     {
@@ -341,7 +341,7 @@
         "positive"
       ],
       "readOnly": false,
-      "type": "positiveInt-162664bd9947",
+      "type": "positiveInt-77b0d600690a",
       "visible": true
     },
     {
@@ -351,7 +351,7 @@
         "raw"
       ],
       "readOnly": false,
-      "type": "raw-eca2dcb9e41d",
+      "type": "raw-660ba0a81334",
       "visible": true
     },
     {
@@ -361,7 +361,7 @@
         "readOnly"
       ],
       "readOnly": true,
-      "type": "int-7dfa1bd6ceff",
+      "type": "int-8beca2739c41",
       "visible": true
     },
     {
@@ -371,7 +371,7 @@
         "s32"
       ],
       "readOnly": false,
-      "type": "signedInt32-d329e5eb614a",
+      "type": "signedInt32-e36e7c4a6f61",
       "visible": true
     },
     {
@@ -381,7 +381,7 @@
         "separatedString"
       ],
       "readOnly": false,
-      "type": "separatedString-8cb89f735a80",
+      "type": "separatedString-3ccddf715007",
       "visible": true
     },
     {
@@ -391,7 +391,7 @@
         "shellPackage"
       ],
       "readOnly": false,
-      "type": "package-a3a263854630",
+      "type": "package-4521d6704a88",
       "visible": true
     },
     {
@@ -401,7 +401,7 @@
         "singleLineStr"
       ],
       "readOnly": false,
-      "type": "singleLineStr-bf9157eab114",
+      "type": "singleLineStr-c8427df2a07e",
       "visible": true
     },
     {
@@ -411,7 +411,7 @@
         "str"
       ],
       "readOnly": false,
-      "type": "str-abf70477e054",
+      "type": "str-2f268bd837ff",
       "visible": true
     },
     {
@@ -421,7 +421,7 @@
         "strMatching"
       ],
       "readOnly": false,
-      "type": "strMatching-53ca9b905545",
+      "type": "strMatching-30bd2baf7ec2",
       "visible": true
     },
     {
@@ -431,7 +431,7 @@
         "toml"
       ],
       "readOnly": false,
-      "type": "either-6075db9f1501",
+      "type": "either-a78e482c5ae3",
       "visible": true
     },
     {
@@ -441,7 +441,7 @@
         "u8"
       ],
       "readOnly": false,
-      "type": "unsignedInt8-016e041b42a1",
+      "type": "unsignedInt8-6be27bf1948a",
       "visible": true
     },
     {
@@ -451,7 +451,7 @@
         "unsigned"
       ],
       "readOnly": false,
-      "type": "unsignedInt-00a7a01c89b0",
+      "type": "unsignedInt-a40afa510268",
       "visible": true
     },
     {
@@ -461,7 +461,7 @@
         "unspecified"
       ],
       "readOnly": false,
-      "type": "unspecified-c69a64b4884b",
+      "type": "unspecified-b9f5ce8c4efc",
       "visible": true
     },
     {
@@ -471,7 +471,7 @@
         "untyped"
       ],
       "readOnly": false,
-      "type": "unspecified-c69a64b4884b",
+      "type": "unspecified-b9f5ce8c4efc",
       "visible": true
     },
     {
@@ -481,13 +481,13 @@
         "withDefault"
       ],
       "readOnly": false,
-      "type": "int-7dfa1bd6ceff",
+      "type": "int-8beca2739c41",
       "visible": true
     }
   ],
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "types": {
-    "anything-51d023822aa9": {
+    "anything-ddbda63cf1a3": {
       "deprecationMessage": null,
       "description": "anything",
       "descriptionClass": "noun",
@@ -496,9 +496,10 @@
       "name": "anything",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "attrs-ea23dfb96d24": {
+    "attrs-2eb7d643f357": {
       "deprecationMessage": null,
       "description": "attribute set",
       "descriptionClass": null,
@@ -507,9 +508,10 @@
       "name": "attrs",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "attrsOf-a4aa755a1ef2": {
+    "attrsOf-2cd3671935bb": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "composite",
@@ -517,15 +519,16 @@
       "hasEmptyValue": true,
       "name": "attrsOf",
       "nested": {
-        "elemType": "either-6075db9f1501"
+        "elemType": "nullOr-ee50261b988e"
       },
       "payload": {
         "lazy": false,
         "placeholder": "name"
       },
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "attrsOf-c93dd710b8a1": {
+    "attrsOf-a4f585c920b4": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "composite",
@@ -533,15 +536,16 @@
       "hasEmptyValue": true,
       "name": "attrsOf",
       "nested": {
-        "elemType": "nullOr-5660c18b8ea9"
+        "elemType": "either-a78e482c5ae3"
       },
       "payload": {
         "lazy": false,
         "placeholder": "name"
       },
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "bool-e73c13eed337": {
+    "bool-e78fa017c63b": {
       "deprecationMessage": null,
       "description": "boolean",
       "descriptionClass": "noun",
@@ -550,9 +554,10 @@
       "name": "bool",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "boolByOr-6912b17b7f44": {
+    "boolByOr-4724dcadfe17": {
       "deprecationMessage": null,
       "description": "boolean (merged using or)",
       "descriptionClass": "noun",
@@ -561,51 +566,10 @@
       "name": "boolByOr",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "either-0489809ac20a": {
-      "deprecationMessage": null,
-      "description": "signed integer or floating point number",
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "int-7dfa1bd6ceff",
-        "right": "float-3054a4d9019b"
-      },
-      "payload": {},
-      "reachesTypeCycle": false
-    },
-    "either-248055a82c23": {
-      "deprecationMessage": null,
-      "description": null,
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "either-56e3d5424d31",
-        "right": "attrsOf-a4aa755a1ef2"
-      },
-      "payload": {},
-      "reachesTypeCycle": true
-    },
-    "either-45aa78a687e6": {
-      "deprecationMessage": null,
-      "description": null,
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "either-cbc6df4500c0",
-        "right": "listOf-95102e56ab81"
-      },
-      "payload": {},
-      "reachesTypeCycle": true
-    },
-    "either-528bde6c4973": {
+    "either-06c65523e355": {
       "deprecationMessage": null,
       "description": "boolean or signed integer or floating point number",
       "descriptionClass": "conjunction",
@@ -613,41 +577,14 @@
       "hasEmptyValue": false,
       "name": "either",
       "nested": {
-        "left": "either-768925f4a7bc",
-        "right": "float-3054a4d9019b"
+        "left": "either-df9892c07eb0",
+        "right": "float-265c18fc9a9a"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "either-56e3d5424d31": {
-      "deprecationMessage": null,
-      "description": "boolean or signed integer or floating point number or string or absolute path",
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "either-6107b351a109",
-        "right": "path-38671ed73129"
-      },
-      "payload": {},
-      "reachesTypeCycle": false
-    },
-    "either-6075db9f1501": {
-      "deprecationMessage": null,
-      "description": null,
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "either-248055a82c23",
-        "right": "listOf-8338777b675b"
-      },
-      "payload": {},
-      "reachesTypeCycle": true
-    },
-    "either-6107b351a109": {
+    "either-2582c7521739": {
       "deprecationMessage": null,
       "description": "boolean or signed integer or floating point number or string",
       "descriptionClass": "conjunction",
@@ -655,27 +592,14 @@
       "hasEmptyValue": false,
       "name": "either",
       "nested": {
-        "left": "either-528bde6c4973",
-        "right": "str-abf70477e054"
+        "left": "either-06c65523e355",
+        "right": "str-2f268bd837ff"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "either-768925f4a7bc": {
-      "deprecationMessage": null,
-      "description": "boolean or signed integer",
-      "descriptionClass": "conjunction",
-      "functor": "either",
-      "hasEmptyValue": false,
-      "name": "either",
-      "nested": {
-        "left": "bool-e73c13eed337",
-        "right": "int-7dfa1bd6ceff"
-      },
-      "payload": {},
-      "reachesTypeCycle": false
-    },
-    "either-cbc6df4500c0": {
+    "either-38f7deccfe15": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "conjunction",
@@ -683,13 +607,104 @@
       "hasEmptyValue": false,
       "name": "either",
       "nested": {
-        "left": "either-56e3d5424d31",
-        "right": "attrsOf-c93dd710b8a1"
+        "left": "either-915540abf472",
+        "right": "listOf-b254f1c79c68"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "enum-2707a7f32cb8": {
+    "either-915540abf472": {
+      "deprecationMessage": null,
+      "description": null,
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "either-f214b3d23d2b",
+        "right": "attrsOf-2cd3671935bb"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": true
+    },
+    "either-9486a818c450": {
+      "deprecationMessage": null,
+      "description": null,
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "either-f214b3d23d2b",
+        "right": "attrsOf-a4f585c920b4"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": true
+    },
+    "either-989d4b78cfcf": {
+      "deprecationMessage": null,
+      "description": "signed integer or floating point number",
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "int-8beca2739c41",
+        "right": "float-265c18fc9a9a"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "either-a78e482c5ae3": {
+      "deprecationMessage": null,
+      "description": null,
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "either-9486a818c450",
+        "right": "listOf-b25fcc83dd83"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": true
+    },
+    "either-df9892c07eb0": {
+      "deprecationMessage": null,
+      "description": "boolean or signed integer",
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "bool-e78fa017c63b",
+        "right": "int-8beca2739c41"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "either-f214b3d23d2b": {
+      "deprecationMessage": null,
+      "description": "boolean or signed integer or floating point number or string or absolute path",
+      "descriptionClass": "conjunction",
+      "functor": "either",
+      "hasEmptyValue": false,
+      "name": "either",
+      "nested": {
+        "left": "either-2582c7521739",
+        "right": "path-36d1d46c1165"
+      },
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "enum-c4579ff118ff": {
       "deprecationMessage": null,
       "description": "one of \"a\", <list>, <set>",
       "descriptionClass": "conjunction",
@@ -708,9 +723,10 @@
           }
         ]
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "enum-3e5bf5156a02": {
+    "enum-d8670e630586": {
       "deprecationMessage": null,
       "description": "one of \"a\", 1, true, <null>",
       "descriptionClass": "conjunction",
@@ -726,9 +742,10 @@
           null
         ]
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "even-569779791abb": {
+    "even-a30a55891228": {
       "deprecationMessage": null,
       "description": "even",
       "descriptionClass": null,
@@ -737,9 +754,10 @@
       "name": "even",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "fileset-fe3f7c0c0387": {
+    "fileset-ddd74a9847c0": {
       "deprecationMessage": null,
       "description": "fileset",
       "descriptionClass": "noun",
@@ -748,9 +766,10 @@
       "name": "fileset",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "float-3054a4d9019b": {
+    "float-265c18fc9a9a": {
       "deprecationMessage": null,
       "description": "floating point number",
       "descriptionClass": "noun",
@@ -759,9 +778,10 @@
       "name": "float",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "int-7dfa1bd6ceff": {
+    "int-8beca2739c41": {
       "deprecationMessage": null,
       "description": "signed integer",
       "descriptionClass": "noun",
@@ -770,9 +790,10 @@
       "name": "int",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "intBetween-31e19e152bf3": {
+    "intBetween-ea6ec6d84f10": {
       "deprecationMessage": null,
       "description": "integer between 1 and 10 (both inclusive)",
       "descriptionClass": "noun",
@@ -781,9 +802,10 @@
       "name": "intBetween",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "listOf-8338777b675b": {
+    "listOf-b254f1c79c68": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "composite",
@@ -791,12 +813,13 @@
       "hasEmptyValue": true,
       "name": "listOf",
       "nested": {
-        "elemType": "either-6075db9f1501"
+        "elemType": "nullOr-ee50261b988e"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "listOf-95102e56ab81": {
+    "listOf-b25fcc83dd83": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "composite",
@@ -804,12 +827,13 @@
       "hasEmptyValue": true,
       "name": "listOf",
       "nested": {
-        "elemType": "nullOr-5660c18b8ea9"
+        "elemType": "either-a78e482c5ae3"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "luaInline-31d2e42e6039": {
+    "luaInline-f6e3f9c8ca50": {
       "deprecationMessage": null,
       "description": "inline lua",
       "descriptionClass": "noun",
@@ -818,9 +842,10 @@
       "name": "luaInline",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "nonEmptyStr-515e4d6ae21f": {
+    "nonEmptyStr-b512119ceaf6": {
       "deprecationMessage": null,
       "description": "non-empty string",
       "descriptionClass": "noun",
@@ -829,9 +854,10 @@
       "name": "nonEmptyStr",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "nullOr-5660c18b8ea9": {
+    "nullOr-ee50261b988e": {
       "deprecationMessage": null,
       "description": null,
       "descriptionClass": "conjunction",
@@ -839,12 +865,13 @@
       "hasEmptyValue": true,
       "name": "nullOr",
       "nested": {
-        "elemType": "either-45aa78a687e6"
+        "elemType": "either-38f7deccfe15"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": true
     },
-    "numberBetween-dbbc508b6ca2": {
+    "numberBetween-7299c5198499": {
       "deprecationMessage": null,
       "description": "integer or floating point number between 0 and 1.5 (both inclusive)",
       "descriptionClass": "conjunction",
@@ -852,13 +879,14 @@
       "hasEmptyValue": false,
       "name": "numberBetween",
       "nested": {
-        "left": "int-7dfa1bd6ceff",
-        "right": "float-3054a4d9019b"
+        "left": "int-8beca2739c41",
+        "right": "float-265c18fc9a9a"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "numberNonnegative-c780529ffff3": {
+    "numberNonnegative-30dcf5b7a630": {
       "deprecationMessage": null,
       "description": "nonnegative integer or floating point number, meaning >=0",
       "descriptionClass": "nonRestrictiveClause",
@@ -866,13 +894,14 @@
       "hasEmptyValue": false,
       "name": "numberNonnegative",
       "nested": {
-        "left": "int-7dfa1bd6ceff",
-        "right": "float-3054a4d9019b"
+        "left": "int-8beca2739c41",
+        "right": "float-265c18fc9a9a"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "numberPositive-ecbe548889cb": {
+    "numberPositive-806b12bea260": {
       "deprecationMessage": null,
       "description": "positive integer or floating point number, meaning >0",
       "descriptionClass": "nonRestrictiveClause",
@@ -880,13 +909,14 @@
       "hasEmptyValue": false,
       "name": "numberPositive",
       "nested": {
-        "left": "int-7dfa1bd6ceff",
-        "right": "float-3054a4d9019b"
+        "left": "int-8beca2739c41",
+        "right": "float-265c18fc9a9a"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "optionType-1fd252404891": {
+    "optionType-3d4a8cde2d78": {
       "deprecationMessage": null,
       "description": "optionType",
       "descriptionClass": "noun",
@@ -895,9 +925,10 @@
       "name": "optionType",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "package-a3a263854630": {
+    "package-4521d6704a88": {
       "deprecationMessage": null,
       "description": "package",
       "descriptionClass": "noun",
@@ -906,9 +937,26 @@
       "name": "package",
       "nested": {},
       "payload": {},
+      "probes": {
+        "derivationWithoutShellPath": false
+      },
       "reachesTypeCycle": false
     },
-    "passwdEntry-9d416e9ccf8b": {
+    "package-766eabb05cfc": {
+      "deprecationMessage": null,
+      "description": "package",
+      "descriptionClass": "noun",
+      "functor": "package",
+      "hasEmptyValue": false,
+      "name": "package",
+      "nested": {},
+      "payload": {},
+      "probes": {
+        "derivationWithoutShellPath": true
+      },
+      "reachesTypeCycle": false
+    },
+    "passwdEntry-97092a917b87": {
       "deprecationMessage": null,
       "description": "string, not containing newlines or colons",
       "descriptionClass": "nonRestrictiveClause",
@@ -917,37 +965,10 @@
       "name": "passwdEntry str",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "path-38671ed73129": {
-      "deprecationMessage": null,
-      "description": "absolute path",
-      "descriptionClass": "noun",
-      "functor": "path",
-      "hasEmptyValue": false,
-      "name": "path",
-      "nested": {},
-      "payload": {
-        "absolute": true,
-        "inStore": null
-      },
-      "reachesTypeCycle": false
-    },
-    "path-527819e7be48": {
-      "deprecationMessage": null,
-      "description": "path in the Nix store",
-      "descriptionClass": "noun",
-      "functor": "path",
-      "hasEmptyValue": false,
-      "name": "path",
-      "nested": {},
-      "payload": {
-        "absolute": null,
-        "inStore": true
-      },
-      "reachesTypeCycle": false
-    },
-    "path-77c6472cb2c8": {
+    "path-278950fb2610": {
       "deprecationMessage": null,
       "description": "absolute path not in the Nix store",
       "descriptionClass": "noun",
@@ -959,9 +980,40 @@
         "absolute": true,
         "inStore": false
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "path-d705289c438f": {
+    "path-36d1d46c1165": {
+      "deprecationMessage": null,
+      "description": "absolute path",
+      "descriptionClass": "noun",
+      "functor": "path",
+      "hasEmptyValue": false,
+      "name": "path",
+      "nested": {},
+      "payload": {
+        "absolute": true,
+        "inStore": null
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "path-df65c39a83d4": {
+      "deprecationMessage": null,
+      "description": "path in the Nix store",
+      "descriptionClass": "noun",
+      "functor": "path",
+      "hasEmptyValue": false,
+      "name": "path",
+      "nested": {},
+      "payload": {
+        "absolute": null,
+        "inStore": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "path-f03745d61af1": {
       "deprecationMessage": null,
       "description": "relative path",
       "descriptionClass": "noun",
@@ -973,9 +1025,10 @@
         "absolute": false,
         "inStore": null
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "pkgs-57919104706b": {
+    "pkgs-7973442a173a": {
       "deprecationMessage": null,
       "description": "Nixpkgs package set",
       "descriptionClass": "noun",
@@ -983,12 +1036,13 @@
       "hasEmptyValue": true,
       "name": "pkgs",
       "nested": {
-        "elemType": "attrs-ea23dfb96d24"
+        "elemType": "attrs-2eb7d643f357"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "positiveInt-162664bd9947": {
+    "positiveInt-77b0d600690a": {
       "deprecationMessage": null,
       "description": "positive integer, meaning >0",
       "descriptionClass": "nonRestrictiveClause",
@@ -997,9 +1051,10 @@
       "name": "positiveInt",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "raw-eca2dcb9e41d": {
+    "raw-660ba0a81334": {
       "deprecationMessage": null,
       "description": "raw value",
       "descriptionClass": "noun",
@@ -1008,9 +1063,10 @@
       "name": "raw",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "separatedString-4a764157ff14": {
+    "separatedString-053a15ccc44a": {
       "deprecationMessage": null,
       "description": "strings concatenated with \",\"",
       "descriptionClass": "noun",
@@ -1021,9 +1077,10 @@
       "payload": {
         "sep": ","
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "separatedString-8cb89f735a80": {
+    "separatedString-3ccddf715007": {
       "deprecationMessage": null,
       "description": "strings concatenated with \":\"",
       "descriptionClass": "noun",
@@ -1034,9 +1091,10 @@
       "payload": {
         "sep": ":"
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "separatedString-d6ab1fd71a35": {
+    "separatedString-d3161626e342": {
       "deprecationMessage": null,
       "description": "strings concatenated with \"\\n\"",
       "descriptionClass": "noun",
@@ -1047,9 +1105,10 @@
       "payload": {
         "sep": "\n"
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "signedInt32-d329e5eb614a": {
+    "signedInt32-e36e7c4a6f61": {
       "deprecationMessage": null,
       "description": "32 bit signed integer; between -2147483648 and 2147483647 (both inclusive)",
       "descriptionClass": "noun",
@@ -1058,9 +1117,10 @@
       "name": "signedInt32",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "singleLineStr-bf9157eab114": {
+    "singleLineStr-c8427df2a07e": {
       "deprecationMessage": null,
       "description": "(optionally newline-terminated) single-line string",
       "descriptionClass": "noun",
@@ -1069,9 +1129,10 @@
       "name": "singleLineStr",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "str-abf70477e054": {
+    "str-2f268bd837ff": {
       "deprecationMessage": null,
       "description": "string",
       "descriptionClass": "noun",
@@ -1080,9 +1141,10 @@
       "name": "str",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "strMatching-53ca9b905545": {
+    "strMatching-30bd2baf7ec2": {
       "deprecationMessage": null,
       "description": "string matching the pattern [a-z]+",
       "descriptionClass": "noun",
@@ -1093,9 +1155,10 @@
       "payload": {
         "pattern": "[a-z]+"
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "unsignedInt-00a7a01c89b0": {
+    "unsignedInt-a40afa510268": {
       "deprecationMessage": null,
       "description": "unsigned integer, meaning >=0",
       "descriptionClass": "nonRestrictiveClause",
@@ -1104,9 +1167,10 @@
       "name": "unsignedInt",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "unsignedInt16-f6993a7e290e": {
+    "unsignedInt16-ee258775b8af": {
       "deprecationMessage": null,
       "description": "16 bit unsigned integer; between 0 and 65535 (both inclusive)",
       "descriptionClass": "noun",
@@ -1115,9 +1179,10 @@
       "name": "unsignedInt16",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "unsignedInt8-016e041b42a1": {
+    "unsignedInt8-6be27bf1948a": {
       "deprecationMessage": null,
       "description": "8 bit unsigned integer; between 0 and 255 (both inclusive)",
       "descriptionClass": "noun",
@@ -1126,9 +1191,10 @@
       "name": "unsignedInt8",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "unspecified-c69a64b4884b": {
+    "unspecified-b9f5ce8c4efc": {
       "deprecationMessage": null,
       "description": "unspecified value",
       "descriptionClass": "noun",
@@ -1137,6 +1203,7 @@
       "name": "unspecified",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     }
   }

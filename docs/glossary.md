@@ -7,6 +7,7 @@ selection arrive in M2.
 [c15a]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225554488
 [c15b]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225965009
 [c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
+[c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 
 ## Baseline evaluation
 
@@ -16,10 +17,11 @@ target error. Settled in [#15][c15a].
 
 ## Built-in table
 
-The mapping from standard constrained type names to their bounds or rules. It
-recognises `ints.*`, `port`, `numbers.*`, `nonEmptyListOf`, `nonEmptyStr`,
-`singleLineStr`, `passwdEntry` and `shellPackage` by `name`, checked against
-`description`. Settled in [#17][c17].
+The rows in `src/evalanche/constraints.py` that map standard constrained
+types to bounds or rules, strategy parameters and near misses. It covers
+`ints.*`, `port`, `numbers.*`, `nonEmptyListOf`, `nonEmptyStr`,
+`singleLineStr`, `passwdEntry`, `shellPackage` and `luaInline`. Settled in
+[#17][c17] and [#23][c23].
 
 ## Configuration target
 
@@ -27,6 +29,12 @@ A target of kind `"configuration"` that extends an existing `evalModules`
 result with `extendModules`. It covers `nixosConfigurations.<name>`,
 home-manager configurations and flake-parts. This kind arrives in M2. Settled
 in [#15][c15b].
+
+## Constraint mismatch
+
+The coverage reason `constraint-mismatch`, for a type node that carries a
+table name and fails its row. The option is left at its default. Settled in
+[#23][c23].
 
 ## Coverage list
 
@@ -67,6 +75,11 @@ Module paths on the command line that stand for a `"modules"` target with the
 pinned `lib`. The paths form one target in the order given and also serve as
 its name. Settled in [#15][c15a].
 
+## Probe
+
+A fixed value whose `check` result the exporter records under `probes`, used
+where metadata cannot tell two types apart. Settled in [#23][c23].
+
 ## Probe module
 
 A module that evalanche adds with `extendModules` to read values such as
@@ -77,6 +90,11 @@ A module that evalanche adds with `extendModules` to read values such as
 The share of candidates in which a type check rejects the value generated for
 an option path. A path whose rate passes a threshold gets a `high-rejection`
 entry in the coverage list. Settled in [#17][c17].
+
+## Row
+
+One entry of the built-in table, matched on `name`, `functor` and a
+`description` pattern. Settled in [#23][c23].
 
 ## Stub derivation
 
@@ -107,8 +125,18 @@ The value of a target's `kind` attribute, which selects its fields and how it
 is evaluated. M1 has only `"modules"`, and M2 adds `"configuration"`. Settled
 in [#15][c15a].
 
+## Type list
+
+The checked-in classification of every `lib.types` name at the verified rev,
+held in `LIB_TYPES`. Settled in [#23][c23].
+
 ## Value tree
 
 The Python representation of a generated value, rendered to Nix text by a
 single printer. Its nodes cover `null`, bool, int, float, string, path literal,
 list, attrset, lambda and stub derivation. Settled in [#17][c17].
+
+## Verified rev
+
+The nixpkgs rev recorded in the header of `src/evalanche/constraints.py` and
+checked against `flake.lock`. Settled in [#23][c23].

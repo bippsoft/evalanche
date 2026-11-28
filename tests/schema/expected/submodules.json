@@ -1,6 +1,6 @@
 {
   "fingerprintDepth": 3,
-  "freeformType": "attrsOf-544ff5e18d95",
+  "freeformType": "attrsOf-ac152d26321b",
   "options": [
     {
       "hasDefault": false,
@@ -9,7 +9,7 @@
         "deferred"
       ],
       "readOnly": false,
-      "type": "deferredModule-20c458082dc3",
+      "type": "deferredModule-e09df0cdebf5",
       "visible": true
     },
     {
@@ -19,7 +19,7 @@
         "deferredStatic"
       ],
       "readOnly": false,
-      "type": "deferredModule-abede75a754b",
+      "type": "deferredModule-97f0acb86633",
       "visible": true
     },
     {
@@ -29,7 +29,7 @@
         "eitherSub"
       ],
       "readOnly": false,
-      "type": "either-37581b1388fd",
+      "type": "either-6f3122b2a667",
       "visible": true
     },
     {
@@ -39,7 +39,7 @@
         "even"
       ],
       "readOnly": false,
-      "type": "submodule-108c4f65cc54",
+      "type": "submodule-590032b60e1d",
       "visible": true
     },
     {
@@ -49,7 +49,7 @@
         "expr"
       ],
       "readOnly": false,
-      "type": "attrTag-2f92be7d7752",
+      "type": "attrTag-79152c255dda",
       "visible": true
     },
     {
@@ -59,7 +59,7 @@
         "free"
       ],
       "readOnly": false,
-      "type": "submodule-bd518c02cec8",
+      "type": "submodule-8233ccb6a81f",
       "visible": true
     },
     {
@@ -69,7 +69,7 @@
         "freeSub"
       ],
       "readOnly": false,
-      "type": "submodule-f7ecca790a91",
+      "type": "submodule-1fa2c27b6131",
       "visible": true
     },
     {
@@ -79,7 +79,7 @@
         "listed"
       ],
       "readOnly": false,
-      "type": "listOf-28edf401b49e",
+      "type": "listOf-0fa90bbe5bad",
       "visible": true
     },
     {
@@ -89,7 +89,7 @@
         "named"
       ],
       "readOnly": false,
-      "type": "attrsOf-2d26e2654810",
+      "type": "attrsOf-ff55bba84c21",
       "visible": true
     },
     {
@@ -99,7 +99,7 @@
         "sub"
       ],
       "readOnly": false,
-      "type": "submodule-0c2dcc7e0c6d",
+      "type": "submodule-da96faa0dbec",
       "visible": true
     },
     {
@@ -109,7 +109,7 @@
         "tree"
       ],
       "readOnly": false,
-      "type": "submodule-eabaeb62b8b8",
+      "type": "submodule-17922fcacb92",
       "visible": true
     },
     {
@@ -119,7 +119,7 @@
         "wrapA"
       ],
       "readOnly": false,
-      "type": "submodule-ab37f7544c45",
+      "type": "submodule-18c9bfbaa451",
       "visible": true
     },
     {
@@ -129,13 +129,13 @@
         "wrapB"
       ],
       "readOnly": false,
-      "type": "submodule-3f16ff4a2299",
+      "type": "submodule-64269aaaf5de",
       "visible": true
     }
   ],
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "types": {
-    "attrTag-2f92be7d7752": {
+    "attrTag-79152c255dda": {
       "deprecationMessage": null,
       "description": "attribute-tagged union with choices: add, lit",
       "descriptionClass": "noun",
@@ -151,7 +151,7 @@
             "add"
           ],
           "readOnly": false,
-          "type": "listOf-2c7630dd1585",
+          "type": "listOf-e1e3e8d6a47d",
           "visible": true
         },
         {
@@ -161,14 +161,15 @@
             "lit"
           ],
           "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
+          "type": "int-8beca2739c41",
           "visible": true
         }
       ],
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "attrsOf-2d26e2654810": {
+    "attrsOf-5364ea6cbecc": {
       "deprecationMessage": null,
       "description": "attribute set of (submodule)",
       "descriptionClass": "composite",
@@ -176,31 +177,16 @@
       "hasEmptyValue": true,
       "name": "attrsOf",
       "nested": {
-        "elemType": "submodule-5645cacfaf2b"
+        "elemType": "submodule-06687fcaaa95"
       },
       "payload": {
         "lazy": false,
         "placeholder": "name"
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "attrsOf-5137eb0ea7cd": {
-      "deprecationMessage": null,
-      "description": "attribute set of (submodule)",
-      "descriptionClass": "composite",
-      "functor": "attrsWith",
-      "hasEmptyValue": true,
-      "name": "attrsOf",
-      "nested": {
-        "elemType": "submodule-a2328c05cf32"
-      },
-      "payload": {
-        "lazy": false,
-        "placeholder": "name"
-      },
-      "reachesTypeCycle": false
-    },
-    "attrsOf-544ff5e18d95": {
+    "attrsOf-ac152d26321b": {
       "deprecationMessage": null,
       "description": "attribute set of string",
       "descriptionClass": "composite",
@@ -208,15 +194,33 @@
       "hasEmptyValue": true,
       "name": "attrsOf",
       "nested": {
-        "elemType": "str-abf70477e054"
+        "elemType": "str-2f268bd837ff"
       },
       "payload": {
         "lazy": false,
         "placeholder": "name"
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "bool-e73c13eed337": {
+    "attrsOf-ff55bba84c21": {
+      "deprecationMessage": null,
+      "description": "attribute set of (submodule)",
+      "descriptionClass": "composite",
+      "functor": "attrsWith",
+      "hasEmptyValue": true,
+      "name": "attrsOf",
+      "nested": {
+        "elemType": "submodule-46d09430c5e0"
+      },
+      "payload": {
+        "lazy": false,
+        "placeholder": "name"
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "bool-e78fa017c63b": {
       "deprecationMessage": null,
       "description": "boolean",
       "descriptionClass": "noun",
@@ -225,21 +229,10 @@
       "name": "bool",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "deferredModule-20c458082dc3": {
-      "deprecationMessage": null,
-      "description": "module",
-      "descriptionClass": "noun",
-      "functor": "deferredModuleWith",
-      "hasEmptyValue": false,
-      "name": "deferredModule",
-      "nested": {},
-      "options": [],
-      "payload": {},
-      "reachesTypeCycle": false
-    },
-    "deferredModule-abede75a754b": {
+    "deferredModule-97f0acb86633": {
       "deprecationMessage": null,
       "description": "module",
       "descriptionClass": "noun",
@@ -255,14 +248,28 @@
             "s"
           ],
           "readOnly": false,
-          "type": "str-abf70477e054",
+          "type": "str-2f268bd837ff",
           "visible": true
         }
       ],
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "either-37581b1388fd": {
+    "deferredModule-e09df0cdebf5": {
+      "deprecationMessage": null,
+      "description": "module",
+      "descriptionClass": "noun",
+      "functor": "deferredModuleWith",
+      "hasEmptyValue": false,
+      "name": "deferredModule",
+      "nested": {},
+      "options": [],
+      "payload": {},
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "either-6f3122b2a667": {
       "deprecationMessage": null,
       "description": "string or (submodule)",
       "descriptionClass": "conjunction",
@@ -270,13 +277,14 @@
       "hasEmptyValue": false,
       "name": "either",
       "nested": {
-        "left": "str-abf70477e054",
-        "right": "submodule-2db11021da1f"
+        "left": "str-2f268bd837ff",
+        "right": "submodule-2a5a5a4aaf34"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "int-7dfa1bd6ceff": {
+    "int-8beca2739c41": {
       "deprecationMessage": null,
       "description": "signed integer",
       "descriptionClass": "noun",
@@ -285,9 +293,10 @@
       "name": "int",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "listOf-28edf401b49e": {
+    "listOf-0ae6422de0ec": {
       "deprecationMessage": null,
       "description": "list of (submodule)",
       "descriptionClass": "composite",
@@ -295,12 +304,13 @@
       "hasEmptyValue": true,
       "name": "listOf",
       "nested": {
-        "elemType": "submodule-f99b72097848"
+        "elemType": "submodule-17922fcacb92"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "listOf-2c7630dd1585": {
+    "listOf-0fa90bbe5bad": {
       "deprecationMessage": null,
       "description": "list of (submodule)",
       "descriptionClass": "composite",
@@ -308,12 +318,13 @@
       "hasEmptyValue": true,
       "name": "listOf",
       "nested": {
-        "elemType": "submodule-b69da39d8693"
+        "elemType": "submodule-bdda08503737"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "listOf-a5192a525c7f": {
+    "listOf-e1e3e8d6a47d": {
       "deprecationMessage": null,
       "description": "list of (submodule)",
       "descriptionClass": "composite",
@@ -321,12 +332,13 @@
       "hasEmptyValue": true,
       "name": "listOf",
       "nested": {
-        "elemType": "submodule-eabaeb62b8b8"
+        "elemType": "submodule-5e9a6d254d27"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "nullOr-bcc9fb83a5d0": {
+    "nullOr-961262d648de": {
       "deprecationMessage": null,
       "description": "null or (submodule)",
       "descriptionClass": "conjunction",
@@ -334,12 +346,13 @@
       "hasEmptyValue": true,
       "name": "nullOr",
       "nested": {
-        "elemType": "submodule-108c4f65cc54"
+        "elemType": "submodule-590032b60e1d"
       },
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "str-abf70477e054": {
+    "str-2f268bd837ff": {
       "deprecationMessage": null,
       "description": "string",
       "descriptionClass": "noun",
@@ -348,235 +361,10 @@
       "name": "str",
       "nested": {},
       "payload": {},
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "submodule-0c2dcc7e0c6d": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": true,
-          "internal": false,
-          "path": [
-            "a"
-          ],
-          "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
-          "visible": true
-        },
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "inner"
-          ],
-          "readOnly": false,
-          "type": "submodule-3093cf9aef61",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-108c4f65cc54": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "next"
-          ],
-          "readOnly": false,
-          "type": "nullOr-bcc9fb83a5d0",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-28506e903a1c": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "x"
-          ],
-          "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-2db11021da1f": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "e"
-          ],
-          "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-3093cf9aef61": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "deep"
-          ],
-          "readOnly": false,
-          "type": "bool-e73c13eed337",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-3f16ff4a2299": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "inner"
-          ],
-          "readOnly": false,
-          "type": "submodule-63fc4d712b43",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-5645cacfaf2b": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": true,
-          "internal": false,
-          "path": [
-            "n"
-          ],
-          "readOnly": false,
-          "type": "str-abf70477e054",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-63fc4d712b43": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "x"
-          ],
-          "readOnly": false,
-          "type": "str-abf70477e054",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-a2328c05cf32": {
+    "submodule-06687fcaaa95": {
       "deprecationMessage": null,
       "description": "submodule",
       "descriptionClass": null,
@@ -592,7 +380,7 @@
             "z"
           ],
           "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
+          "type": "int-8beca2739c41",
           "visible": true
         }
       ],
@@ -601,92 +389,10 @@
         "description": null,
         "shorthandOnlyDefinesConfig": true
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "submodule-ab37f7544c45": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "inner"
-          ],
-          "readOnly": false,
-          "type": "submodule-28506e903a1c",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-b69da39d8693": {
-      "deprecationMessage": null,
-      "description": "submodule",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {},
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "operand"
-          ],
-          "readOnly": false,
-          "type": "attrTag-2f92be7d7752",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-bd518c02cec8": {
-      "deprecationMessage": null,
-      "description": "open submodule of attribute set of string",
-      "descriptionClass": null,
-      "functor": "submodule",
-      "hasEmptyValue": true,
-      "name": "submodule",
-      "nested": {
-        "freeformType": "attrsOf-544ff5e18d95"
-      },
-      "options": [
-        {
-          "hasDefault": false,
-          "internal": false,
-          "path": [
-            "known"
-          ],
-          "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
-          "visible": true
-        }
-      ],
-      "payload": {
-        "class": null,
-        "description": null,
-        "shorthandOnlyDefinesConfig": true
-      },
-      "reachesTypeCycle": false
-    },
-    "submodule-eabaeb62b8b8": {
+    "submodule-17922fcacb92": {
       "deprecationMessage": null,
       "description": "submodule",
       "descriptionClass": null,
@@ -702,7 +408,7 @@
             "children"
           ],
           "readOnly": false,
-          "type": "listOf-a5192a525c7f",
+          "type": "listOf-0ae6422de0ec",
           "visible": true
         },
         {
@@ -712,7 +418,7 @@
             "value"
           ],
           "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
+          "type": "int-8beca2739c41",
           "visible": true
         }
       ],
@@ -721,9 +427,38 @@
         "description": null,
         "shorthandOnlyDefinesConfig": true
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "submodule-f7ecca790a91": {
+    "submodule-18c9bfbaa451": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "inner"
+          ],
+          "readOnly": false,
+          "type": "submodule-ded7a1f9a659",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-1fa2c27b6131": {
       "deprecationMessage": null,
       "description": "open submodule of attribute set of (submodule)",
       "descriptionClass": null,
@@ -731,7 +466,7 @@
       "hasEmptyValue": true,
       "name": "submodule",
       "nested": {
-        "freeformType": "attrsOf-5137eb0ea7cd"
+        "freeformType": "attrsOf-5364ea6cbecc"
       },
       "options": [],
       "payload": {
@@ -739,9 +474,236 @@
         "description": null,
         "shorthandOnlyDefinesConfig": true
       },
+      "probes": {},
       "reachesTypeCycle": false
     },
-    "submodule-f99b72097848": {
+    "submodule-2a5a5a4aaf34": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "e"
+          ],
+          "readOnly": false,
+          "type": "int-8beca2739c41",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-46d09430c5e0": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": true,
+          "internal": false,
+          "path": [
+            "n"
+          ],
+          "readOnly": false,
+          "type": "str-2f268bd837ff",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-590032b60e1d": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "next"
+          ],
+          "readOnly": false,
+          "type": "nullOr-961262d648de",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-5e9a6d254d27": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "operand"
+          ],
+          "readOnly": false,
+          "type": "attrTag-79152c255dda",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-64269aaaf5de": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "inner"
+          ],
+          "readOnly": false,
+          "type": "submodule-6c8761642321",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-6c8761642321": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "x"
+          ],
+          "readOnly": false,
+          "type": "str-2f268bd837ff",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-8233ccb6a81f": {
+      "deprecationMessage": null,
+      "description": "open submodule of attribute set of string",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {
+        "freeformType": "attrsOf-ac152d26321b"
+      },
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "known"
+          ],
+          "readOnly": false,
+          "type": "int-8beca2739c41",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-a1487c5f9b94": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "deep"
+          ],
+          "readOnly": false,
+          "type": "bool-e78fa017c63b",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-bdda08503737": {
       "deprecationMessage": null,
       "description": "submodule",
       "descriptionClass": null,
@@ -757,7 +719,7 @@
             "v"
           ],
           "readOnly": false,
-          "type": "int-7dfa1bd6ceff",
+          "type": "int-8beca2739c41",
           "visible": true
         }
       ],
@@ -766,6 +728,73 @@
         "description": null,
         "shorthandOnlyDefinesConfig": true
       },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-da96faa0dbec": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": true,
+          "internal": false,
+          "path": [
+            "a"
+          ],
+          "readOnly": false,
+          "type": "int-8beca2739c41",
+          "visible": true
+        },
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "inner"
+          ],
+          "readOnly": false,
+          "type": "submodule-a1487c5f9b94",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
+      "reachesTypeCycle": false
+    },
+    "submodule-ded7a1f9a659": {
+      "deprecationMessage": null,
+      "description": "submodule",
+      "descriptionClass": null,
+      "functor": "submodule",
+      "hasEmptyValue": true,
+      "name": "submodule",
+      "nested": {},
+      "options": [
+        {
+          "hasDefault": false,
+          "internal": false,
+          "path": [
+            "x"
+          ],
+          "readOnly": false,
+          "type": "int-8beca2739c41",
+          "visible": true
+        }
+      ],
+      "payload": {
+        "class": null,
+        "description": null,
+        "shorthandOnlyDefinesConfig": true
+      },
+      "probes": {},
       "reachesTypeCycle": false
     }
   }

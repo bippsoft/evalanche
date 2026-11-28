@@ -146,6 +146,33 @@
                 touch $out
               '';
 
+          # Check the built-in constraint table against the pinned lib under
+          # both evaluators. `flake.lock` is included so that the test can
+          # compare its rev with the rev the table was verified at.
+          constraints =
+            pkgs.runCommand "evalanche-constraints"
+              {
+                nativeBuildInputs = [
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./flake.lock
+                    ./tests/constraints
+                    ./tests/test_constraints.py
+                  ];
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                python3 -m pytest -p no:cacheprovider $src/tests/test_constraints.py
+                touch $out
+              '';
+
           version = pkgs.runCommand "evalanche-version" { } ''
             ${lib.getExe evalanche} --version > $out
             grep -Fx 'evalanche ${project.version}' $out
