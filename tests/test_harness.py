@@ -9,15 +9,18 @@ import os
 import platform
 import re
 import signal
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import uuid
 from pathlib import Path
+from unittest import mock
 
 from evalanche.evaluators import CPPNIX, LIX
 from evalanche.harness import (
+    FIXED_SETTINGS,
     Evaluation,
     Expression,
     File,
@@ -96,7 +99,7 @@ class HarnessCases:
         result = self.run_expr("{ a = 1 + 1; }")
         self.assertEqual(result.exit_code, 0)
         self.assertEqual(result.stdout.strip(), "{ a = 2; }")
-        self.assertEqual(result.messages, ())
+        self.assertEqual(result.messages, 0)
         self.assertGreater(result.peak_rss, MiB)
         self.assertGreater(result.elapsed, 0)
 
@@ -171,7 +174,7 @@ class HarnessCases:
             self.assertIsNone(result.exit_code)
             self.assertEqual(result.signal, signal.SIGSEGV)
             self.assertFalse(result.timed_out)
-            self.assertEqual(result.messages, ())
+            self.assertEqual(result.messages, 0)
 
     def test_heap_cap_one_allocation(self):
         result = self.run_expr(
@@ -271,14 +274,68 @@ class HarnessCases:
         self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f'"{content}"')
 
-    def test_output_limit(self):
+    def test_output_limit_truncates_stdout(self):
         result = self.run_expr(
             'builtins.concatStringsSep "" (builtins.genList (x: "a") 100000)',
             output_limit=1000,
         )
-        self.assertEqual(result.exit_code, 0)
+        self.assertTrue(result.output_limited)
         self.assertTrue(result.stdout_truncated)
-        self.assertEqual(len(result.stdout), 1000)
+        self.assertLessEqual(len(result.stdout), 1000)
+        self.assertFalse(result.timed_out)
+
+    def test_output_limit_kills_the_evaluator(self):
+        # Five million trace lines are more than 200 MB. The limit stops them at 1 MiB.
+        result = self.run_expr(
+            "builtins.foldl' (acc: i: builtins.trace \"line ${toString i}\" acc) null"
+            " (builtins.genList (x: x) 5000000)",
+            output_limit=MiB,
+            limits=Limits(timeout=60, heap=None),
+        )
+        self.assertTrue(result.output_limited)
+        self.assertEqual(result.signal, signal.SIGKILL)
+        self.assertFalse(result.timed_out)
+        self.assertLess(result.elapsed, 30)
+
+    def test_trace_lines_before_throw(self):
+        result = self.run_expr(
+            "builtins.seq (builtins.foldl' (acc: i: builtins.trace"
+            " \"line ${toString i}\" acc) null (builtins.genList (x: x) 3000))"
+            ' (throw "after the traces")'
+        )
+        self.assertError(result, "after the traces")
+        self.assertEqual(result.raw_msg, "after the traces")
+        self.assertGreater(len(result.trace), 0)
+        self.assertEqual(result.messages, 3001)
+
+    def test_trace_lines_before_out_of_memory(self):
+        # Neither the trace lines nor the out of memory line has a `raw_msg`.
+        result = self.run_expr(
+            'builtins.trace "before" (builtins.length (builtins.genList (x: x) 200000000))',
+            limits=Limits(heap="64M"),
+        )
+        self.assertEqual(result.exit_code, 1)
+        self.assertIsNone(result.raw_msg)
+        self.assertEqual(plain(result.error.msg).strip(), "error: out of memory")
+        self.assertEqual(result.messages, 2)
+
+    def test_line_limit(self):
+        result = self.run_expr(
+            'throw (builtins.concatStringsSep "" (builtins.genList (x: "a") 5000))',
+            line_limit=1000,
+        )
+        self.assertEqual(result.exit_code, 1)
+        self.assertTrue(result.line_limit_exceeded)
+        self.assertIsNone(result.error)
+
+    def test_long_error_line_is_parsed(self):
+        # A `max-call-depth` error with `--show-trace` is one line of over
+        # 1.5 MB on both evaluators.
+        result = self.run_expr(
+            'let f = n: if n == 0 then [ ] else [ "a" ] ++ f (n - 1); in f 100000'
+        )
+        self.assertFalse(result.line_limit_exceeded)
+        self.assertGreater(len(result.trace), 1000)
 
     def test_evaluate_many_keeps_order(self):
         jobs = [
@@ -310,6 +367,92 @@ class HarnessCases:
         self.assertLess(time.monotonic() - start, 3.0)
 
 
+HOST_SETTINGS = (
+    "max-call-depth = 1000\n"
+    "pure-eval = true\n"
+    "restrict-eval = true\n"
+    "abort-on-warn = true\n"
+    "allow-unsafe-native-code-during-evaluation = true\n"
+)
+
+class IsolationCases:
+    """A host config file and `NIX_CONFIG` change no outcome."""
+
+    evaluator = None
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="evalanche-test-")).resolve()
+        (self.tmp / "value.nix").write_text("7\n")
+        # Each expression gives this value under the fixed settings, and
+        # fails or gives another value under HOST_SETTINGS.
+        self.cases = {
+            "depth": (
+                'let f = n: if n == 0 then [ ] else [ "a" ] ++ f (n - 1);'
+                " in builtins.length (f 5000)",
+                "5000",
+            ),
+            "warn": ('builtins.warn "careful" 1', "1"),
+            "exec": ("builtins ? exec", "false"),
+            "system": ("builtins ? currentSystem", "true"),
+            "import": (f"import {self.tmp}/value.nix", "7"),
+        }
+
+    def host_env(self, files: bool, nix_config: bool) -> dict[str, str]:
+        env = {}
+        if files:
+            system = self.tmp / "etc"
+            user = self.tmp / "home" / ".config" / "nix"
+            xdg = self.tmp / "xdg" / "nix"
+            for directory in (system, user, xdg):
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "nix.conf").write_text(HOST_SETTINGS)
+            env |= {
+                "NIX_CONF_DIR": str(system),
+                "NIX_USER_CONF_FILES": str(user / "nix.conf"),
+                "XDG_CONFIG_DIRS": str(self.tmp / "xdg"),
+            }
+        if nix_config:
+            env["NIX_CONFIG"] = HOST_SETTINGS
+        return env
+
+    def plain_run(self, text, env):
+        """`nix-instantiate` with the host environment and no harness."""
+        return subprocess.run(
+            [str(self.evaluator.bin_dir() / "nix-instantiate"), "--eval", "--strict", "-E", text],
+            env={**os.environ, "NIX_PATH": "", **env},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def check_isolated(self, env):
+        for name, (text, expected) in self.cases.items():
+            with self.subTest(name):
+                # The host settings take effect without the harness.
+                plain_result = self.plain_run(text, env)
+                self.assertNotEqual(
+                    (plain_result.returncode, plain_result.stdout.strip()), (0, expected)
+                )
+                with mock.patch.dict(os.environ, env):
+                    result = evaluate(Evaluation(self.evaluator, Expression(text)))
+                self.assertEqual(result.exit_code, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_host_config_files(self):
+        self.check_isolated(self.host_env(files=True, nix_config=False))
+
+    def test_nix_config(self):
+        self.check_isolated(self.host_env(files=False, nix_config=True))
+
+
+class CppNixIsolation(IsolationCases, unittest.TestCase):
+    evaluator = CPPNIX
+
+
+class LixIsolation(IsolationCases, unittest.TestCase):
+    evaluator = LIX
+
+
 class CppNixHarness(HarnessCases, unittest.TestCase):
     evaluator = CPPNIX
 
@@ -329,12 +472,65 @@ class ArgvTests(unittest.TestCase):
             )
         )
         self.assertEqual(argv[:4], ["/bin/sh", "-c", 'ulimit -v "$0" && exec "$@"', "1048576"])
+        fixed = [arg for name, value in FIXED_SETTINGS for arg in ("--option", name, value)]
         self.assertEqual(
             argv[5:],
-            ["--eval", "--strict", "--log-format", "internal-json", "--show-trace", "--", "/x.nix"],
+            [
+                "--eval",
+                "--strict",
+                "--log-format",
+                "internal-json",
+                "--show-trace",
+                *fixed,
+                "--",
+                "/x.nix",
+            ],
         )
         self.assertEqual(cgroup_wrapper("512M")[-1], "--")
         self.assertIn("MemoryMax=512M", cgroup_wrapper("512M"))
+
+    def test_options_follow_fixed_settings(self):
+        argv = build_argv(
+            Evaluation(
+                CPPNIX,
+                Expression("1"),
+                store=ReadOnlyStore("local?root=/x"),
+                options=(("max-call-depth", "5"),),
+            )
+        )
+        self.assertEqual(len(FIXED_SETTINGS), 9)
+        options = [argv[i + 1 : i + 3] for i, arg in enumerate(argv) if arg == "--option"]
+        self.assertEqual(options[:9], [list(setting) for setting in FIXED_SETTINGS])
+        self.assertEqual(options[9:], [["max-call-depth", "5"]])
+        self.assertEqual(argv[argv.index("--store") + 1], "local?root=/x")
+        self.assertNotIn("--read-write-mode", argv)
+
+    def test_env_keeps_only_store_variables(self):
+        host = {
+            "HOME": "/home/someone",
+            "NIX_CONFIG": "pure-eval = true",
+            "NIX_CONF_DIR": "/etc/elsewhere",
+            "NIX_USER_CONF_FILES": "/u/nix.conf",
+            "NIX_ABORT_ON_WARN": "1",
+            "NIX_STORE_DIR": "/s/store",
+            "NIX_STATE_DIR": "/s/state",
+            "NIX_REMOTE": "daemon",
+            "XDG_CONFIG_DIRS": "/xdg",
+        }
+        with mock.patch.dict(os.environ, host):
+            env = build_env(Evaluation(CPPNIX, Expression("1"), env={"EXTRA": "1"}))
+        self.assertNotIn("NIX_CONFIG", env)
+        self.assertNotIn("NIX_ABORT_ON_WARN", env)
+        self.assertNotIn("XDG_CONFIG_DIRS", env)
+        self.assertEqual(env["HOME"], "/home/someone")
+        self.assertEqual(env["NIX_STORE_DIR"], "/s/store")
+        self.assertEqual(env["NIX_STATE_DIR"], "/s/state")
+        self.assertEqual(env["NIX_REMOTE"], "daemon")
+        self.assertEqual(env["EXTRA"], "1")
+        empty = env["NIX_CONF_DIR"]
+        self.assertEqual(env["NIX_USER_CONF_FILES"], empty)
+        self.assertEqual(env["XDG_CONFIG_HOME"], empty)
+        self.assertEqual(os.listdir(empty), [])
 
     def test_jobs_must_be_positive(self):
         with self.assertRaises(ValueError):

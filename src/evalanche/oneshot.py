@@ -1,8 +1,8 @@
-"""Run one evaluation as a single evaluator process.
+"""Run one evaluation under the caller's Nix configuration.
 
-This is a stand-in for the evaluation harness. It has no timeout, heap cap or
-process group handling, and callers use only `evaluate` and `EvalResult` so
-that the harness can replace it.
+Target loading uses this, since it may fetch and needs settings such as
+`access-tokens`, `netrc-file` and `substituters`. Every other evaluation runs
+isolated in `evalanche.harness`.
 """
 
 import os

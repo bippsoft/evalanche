@@ -83,7 +83,7 @@ def test_unknown_property_is_a_usage_error():
 def test_nix_bin_override(tmp_path):
     result = evalanche("fuzz", "--nix-bin", f"lix={tmp_path}", "modules/port.nix")
     assert result.returncode == 2
-    assert "lix: exit" not in result.stderr
+    assert "lix: eval-error" not in result.stderr
     assert str(tmp_path / "nix-instantiate") in result.stderr
 
 
@@ -127,7 +127,7 @@ def test_shorthand_module_needing_another_argument():
     assert result.returncode == 2
     assert "baseline evaluation of `modules/needs-pkgs.nix` failed" in result.stderr
     for evaluator in ("cppnix", "lix"):
-        assert f"{evaluator}: exit 1" in result.stderr
+        assert f"{evaluator}: eval-error" in result.stderr
     assert "needs the argument `pkgs`" in result.stderr
     assert "sets `specialArgs.pkgs`" in result.stderr
 
@@ -136,8 +136,8 @@ def test_shorthand_baseline_failure():
     result = evalanche("fuzz", "modules/broken.nix")
     assert result.returncode == 2
     assert "baseline evaluation of `modules/broken.nix` failed" in result.stderr
-    assert "cppnix: exit 1" in result.stderr
-    assert "lix: exit 1" in result.stderr
+    assert "cppnix: eval-error" in result.stderr
+    assert "lix: eval-error" in result.stderr
     assert "is not of type" in result.stderr
 
 
@@ -216,6 +216,21 @@ def test_flake_baseline_failure():
     result = evalanche("fuzz", "./flake#broken")
     assert result.returncode == 2
     assert "baseline evaluation of `./flake#broken` failed" in result.stderr
+
+
+def test_flake_input_fetch_failure_names_the_input():
+    # Loading does not read the input `private`, so the baseline evaluation
+    # fetches it and fails.
+    result = evalanche("fuzz", "./flake-missing-input#service")
+    assert result.returncode == 2
+    assert "baseline evaluation of `./flake-missing-input#service` failed" in (
+        result.stderr
+    )
+    for evaluator in ("cppnix", "lix"):
+        assert f"{evaluator}: eval-error" in result.stderr
+    assert result.stderr.count(
+        "while fetching the flake input `path:/nonexistent/evalanche-private-input?"
+    ) == 2
 
 
 def test_flake_unknown_target_name():

@@ -2,14 +2,21 @@
 
 import json
 import re
-from dataclasses import dataclass
+import subprocess
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import quote
 
-from evalanche import oneshot
+from evalanche import harness, oneshot
 from evalanche.evaluators import Evaluator, pinned_lib
+from evalanche.outcome import Outcome, classify
 
 TARGETS_NIX = Path(__file__).resolve().parent / "targets.nix"
 ERROR_MARKER = "evalanche target error: "
+
+# Baselines run once per evaluator with a long timeout and no heap cap. The
+# fuzzing limits are derived from them.
+BASELINE_LIMITS = harness.Limits(timeout=60.0, heap=None)
 
 
 class TargetError(Exception):
@@ -65,8 +72,33 @@ class Target:
 
 
 @dataclass(frozen=True)
+class FlakeTarget(Target):
+    """A flake target, which can be read again from another flake ref."""
+
+    label: str
+    ref: str
+    attr: str
+
+    def at(self, ref: str) -> "FlakeTarget":
+        """The same target read from `ref`."""
+        return replace(
+            self, ref=ref, expression=flake_target_expression(self.label, ref, self.attr)
+        )
+
+
+@dataclass(frozen=True)
 class LoadedTarget:
+    """A target after loading under the caller configuration.
+
+    `locked` reads a flake target from a locked ref, so an evaluation never
+    resolves a ref or reads a registry. Other targets are their own locked
+    form. `store` is the effective `store` setting of the caller, or None
+    when it is `auto`.
+    """
+
     target: Target
+    locked: Target
+    store: str | None
     kind: str
     lib_source: str
     lib_version: str | None
@@ -74,6 +106,9 @@ class LoadedTarget:
     @property
     def name(self) -> str:
         return self.target.name
+
+    def store_option(self) -> harness.ReadOnlyStore:
+        return harness.ReadOnlyStore(self.store)
 
 
 def resolve_flake_ref(ref: str) -> str:
@@ -111,11 +146,21 @@ def from_flake(reference: str) -> Target:
             "`evalancheTargets.<name>` is supported."
         )
     source = flake_source(ref)
-    expression = (
-        f"({loader()}.fromFlake {nix_string(source.label)} "
-        f"{source.flake()} {nix_string(name)})"
+    return FlakeTarget(
+        name=reference,
+        expression=flake_target_expression(source.label, source.ref, name),
+        flakes=True,
+        label=source.label,
+        ref=source.ref,
+        attr=name,
     )
-    return Target(name=reference, expression=expression, flakes=True)
+
+
+def flake_target_expression(label: str, ref: str, name: str) -> str:
+    return (
+        f"({loader()}.fromFlake {nix_string(label)} "
+        f"(builtins.getFlake {nix_string(ref)}) {nix_string(name)})"
+    )
 
 
 def from_file(file: str, name: str) -> Target:
@@ -173,6 +218,48 @@ def last_error(stderr: str) -> str:
     return "\n".join(line.strip() for line in lines[starts[-1] :]).strip()
 
 
+FETCHING_INPUT = re.compile(r"while fetching the input '(.*)'$")
+
+
+def failure_message(result: harness.RawResult) -> str:
+    """The error line of a failed harness result with the position closest to it."""
+    if result.timed_out:
+        return "timed out"
+    if result.output_limited:
+        return "output passed the limit"
+    error = result.error
+    if error is None:
+        status = (
+            f"killed by signal {result.signal}"
+            if result.signal is not None
+            else f"exit {result.exit_code}"
+        )
+        stderr = result.stderr.strip()
+        return f"{status}\n{stderr}" if stderr else status
+    message = harness.strip_ansi(error.raw_msg or error.msg)
+    if message.startswith(ERROR_MARKER):
+        message = message[len(ERROR_MARKER) :]
+    lines = [message]
+    # A flake input that loading did not read is fetched by the evaluation
+    # itself, under configuration isolation. Both evaluators name it in a
+    # trace frame without a position.
+    for frame in error.trace:
+        fetched = FETCHING_INPUT.match(harness.strip_ansi(frame.raw_msg))
+        if fetched is not None:
+            lines.append(f"while fetching the flake input `{fetched.group(1)}`")
+            break
+    # The trace runs from the innermost frame outwards. CppNix 2.36.0 puts
+    # the line and column into `file` as well.
+    frame = next((frame for frame in error.trace if frame.file is not None), None)
+    if frame is not None:
+        position = frame.file
+        suffix = f":{frame.line}:{frame.column}"
+        if frame.line is not None and not position.endswith(suffix):
+            position += suffix
+        lines.append(f"at {position}")
+    return "\n".join(lines)
+
+
 def evaluate_json(evaluator: Evaluator, expression: str, flakes: bool):
     result = oneshot.evaluate(evaluator, expression, json=True, flakes=flakes)
     if not result.ok:
@@ -180,13 +267,58 @@ def evaluate_json(evaluator: Evaluator, expression: str, flakes: bool):
     return json.loads(result.stdout)
 
 
-def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
-    """Validate a target and read its kind and `lib`."""
-    info = evaluate_json(
-        evaluator, f"{loader()}.describe {target.expression}", target.flakes
+def locked_flake_ref(source: dict) -> str:
+    """A `path:` ref to the store copy of a flake, pinned by its NAR hash."""
+    ref = f"path:{source['root']}?narHash={quote(source['narHash'], safe='')}"
+    if source["dir"]:
+        ref += f"&dir={quote(source['dir'], safe='/')}"
+    return ref
+
+
+def effective_store(evaluator: Evaluator) -> str | None:
+    """The `store` setting of the caller configuration, or None for `auto`."""
+    result = subprocess.run(
+        [
+            str(evaluator.bin_dir() / "nix"),
+            "--extra-experimental-features",
+            "nix-command",
+            "config",
+            "show",
+            "store",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    if result.returncode != 0:
+        raise TargetError(f"cannot read the `store` setting\n{result.stderr.strip()}")
+    store = result.stdout.strip()
+    return None if store in ("", "auto") else store
+
+
+def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
+    """Validate a target, read its kind and `lib`, and lock it.
+
+    Loading runs under the caller configuration, since it may fetch and
+    needs settings such as `access-tokens`. Every later evaluation runs
+    isolated in the harness and gets the locked target and the store.
+    """
+    expression = f"{loader()}.describe {target.expression}"
+    if isinstance(target, FlakeTarget):
+        expression = (
+            f"{{ info = {expression}; source = {loader()}.flakeSource "
+            f"(builtins.getFlake {nix_string(target.ref)}); }}"
+        )
+        loaded = evaluate_json(evaluator, expression, target.flakes)
+        info = loaded["info"]
+        locked: Target = target.at(locked_flake_ref(loaded["source"]))
+    else:
+        info = evaluate_json(evaluator, expression, target.flakes)
+        locked = target
     return LoadedTarget(
         target=target,
+        locked=locked,
+        store=effective_store(evaluator),
         kind=info["kind"],
         lib_source=info["lib"]["source"],
         lib_version=info["lib"]["version"],
@@ -219,31 +351,46 @@ def schema_expression(target: Target, fingerprint_depth: int) -> str:
 
 
 @dataclass(frozen=True)
+class BaselineResult:
+    result: harness.RawResult
+    outcome: Outcome
+
+
+@dataclass(frozen=True)
 class Baseline:
-    results: tuple[oneshot.EvalResult, ...]
+    results: tuple[BaselineResult, ...]
 
     @property
     def ok(self) -> bool:
-        return all(result.ok for result in self.results)
+        return all(entry.outcome is Outcome.SUCCESS for entry in self.results)
 
     def describe(self) -> str:
         lines = []
-        for result in self.results:
-            if result.ok:
-                lines.append(f"{result.evaluator}: evaluated")
-            else:
-                message = error_message(result.stderr)
-                lines.append(f"{result.evaluator}: exit {result.returncode}")
-                lines += [f"  {line}" for line in message.splitlines()]
+        for entry in self.results:
+            result = entry.result
+            if entry.outcome is Outcome.SUCCESS:
+                lines.append(f"{result.evaluator}: evaluated in {result.elapsed:.2f} s")
+                continue
+            lines.append(f"{result.evaluator}: {entry.outcome}")
+            lines += [f"  {line}" for line in failure_message(result).splitlines()]
         return "\n".join(lines)
 
 
-def baseline(evaluators: tuple[Evaluator, ...], target: Target) -> Baseline:
-    """Evaluate `target` with no generated definitions under each evaluator."""
-    expression = evaluation_expression(target)
-    return Baseline(
-        tuple(
-            oneshot.evaluate(evaluator, expression, flakes=target.flakes)
-            for evaluator in evaluators
+def baseline(evaluators: tuple[Evaluator, ...], loaded: LoadedTarget) -> Baseline:
+    """Evaluate `loaded` with no generated definitions under each evaluator.
+
+    Any class other than `success` is a target error.
+    """
+    expression = harness.Expression(evaluation_expression(loaded.locked))
+    entries = []
+    for evaluator in evaluators:
+        result = harness.evaluate(
+            harness.Evaluation(
+                evaluator,
+                expression,
+                limits=BASELINE_LIMITS,
+                store=loaded.store_option(),
+            )
         )
-    )
+        entries.append(BaselineResult(result, classify(result)))
+    return Baseline(tuple(entries))

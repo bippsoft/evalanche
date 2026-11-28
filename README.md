@@ -62,8 +62,11 @@ nix develop -c pytest tests
 ```
 
 `src/evalanche/harness.py` runs each evaluation as its own
-`nix-instantiate --eval --strict` process with a heap cap and a timeout.
-`tests/test_harness.py` runs its cases under both pinned evaluators.
+`nix-instantiate --eval --strict` process with a heap cap, a timeout and an
+output limit. It reads no host Nix configuration and passes nine fixed
+settings as `--option`. `src/evalanche/outcome.py` assigns each result its
+outcome class. `tests/test_harness.py` and `tests/test_outcome.py` run their
+cases under both pinned evaluators.
 
 `src/evalanche/constraints.py` holds the built-in table of constrained types
 such as `ints.between` and `passwdEntry`, verified at the pinned nixpkgs rev.

@@ -4,17 +4,26 @@ Each evaluation is a `nix-instantiate --eval --strict` process in its own
 session, so the process and every child it starts share one process group.
 The Boehm heap is capped with `GC_MAXIMUM_HEAP_SIZE`, and a wall-clock timeout
 kills the whole group. The result is raw. It records the exit status or
-signal, the level 0 messages from `--log-format internal-json`, the elapsed
-time and the peak RSS, and leaves classifying them to the caller.
+signal, the error line from `--log-format internal-json`, the elapsed time and
+the peak RSS, and leaves classifying them to `evalanche.outcome`.
+
+Every evaluation is isolated from the host Nix configuration. The evaluator
+reads no `nix.conf`, `NIX_CONFIG` or registry. It runs with the evaluator
+defaults, the fixed settings in `FIXED_SETTINGS`, and then
+`Evaluation.options`, which win.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
+import re
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -27,7 +36,41 @@ from evalanche.evaluators import Evaluator
 
 DEFAULT_TIMEOUT = 10.0
 DEFAULT_HEAP = "256M"
-DEFAULT_OUTPUT_LIMIT = 16 * 2**20
+# Total bytes of stdout and stderr before the harness kills the evaluator.
+DEFAULT_OUTPUT_LIMIT = 256 * 2**20
+# Bytes in one stderr line. A `max-call-depth` error with `--show-trace` is
+# one line of about 2.5 MB on CppNix 2.36.0.
+DEFAULT_LINE_LIMIT = 64 * 2**20
+# Bytes of plain text stderr kept in `RawResult.stderr`. `@nix` lines are
+# parsed as they arrive and never kept.
+PLAIN_STDERR_LIMIT = 2**20
+
+# Settings passed as `--option` ahead of `Evaluation.options` on every
+# evaluation, so that the argv and the evaluator versions describe the
+# configuration completely. Each value is given even where it equals the
+# default. Both evaluators know every name.
+FIXED_SETTINGS: tuple[tuple[str, str], ...] = (
+    ("experimental-features", "flakes"),
+    ("max-call-depth", "10000"),
+    ("nix-path", ""),
+    ("pure-eval", "false"),
+    ("restrict-eval", "false"),
+    ("abort-on-warn", "false"),
+    ("allow-unsafe-native-code-during-evaluation", "false"),
+    ("allow-import-from-derivation", "false"),
+    ("warn-dirty", "false"),
+)
+
+# The only host variables an evaluation receives. `HOME` holds the fetcher
+# and tarball cache, and the rest locate the store.
+PASSTHROUGH_ENV = (
+    "HOME",
+    "NIX_STORE_DIR",
+    "NIX_STATE_DIR",
+    "NIX_LOG_DIR",
+    "NIX_REMOTE",
+    "NIX_DAEMON_SOCKET_PATH",
+)
 
 # Seconds to wait for a killed process group to disappear.
 GROUP_EXIT_GRACE = 5.0
@@ -52,7 +95,14 @@ Source = Expression | File
 
 @dataclass(frozen=True)
 class ReadOnlyStore:
-    """The default store, opened read-only. Store paths are computed and not written."""
+    """A store opened read-only. Store paths are computed and not written.
+
+    `url` is passed as `--store` when it is set. Target loading reads it
+    from the caller configuration, so that loading and evaluation use the
+    same store.
+    """
+
+    url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -116,7 +166,11 @@ def cgroup_wrapper(memory_max: str) -> tuple[str, ...]:
 class Evaluation:
     """One evaluation of `source` under `evaluator`.
 
-    With `json` the evaluator prints the value with `--json`.
+    With `json` the evaluator prints the value with `--json`. `options`
+    follow `FIXED_SETTINGS`, and `env` applies over the isolated
+    environment. When stdout and stderr together pass `output_limit` bytes
+    the harness kills the process group. A stderr line longer than
+    `line_limit` bytes is skipped and recorded in the result.
     """
 
     evaluator: Evaluator
@@ -127,6 +181,7 @@ class Evaluation:
     env: Mapping[str, str] = field(default_factory=dict)
     cwd: Path | None = None
     output_limit: int = DEFAULT_OUTPUT_LIMIT
+    line_limit: int = DEFAULT_LINE_LIMIT
     json: bool = False
 
 
@@ -160,10 +215,17 @@ class RawResult:
     """What one evaluator process did.
 
     Exactly one of `exit_code` and `signal` is set. A harness timeout shows
-    as `timed_out` with `signal` set to SIGKILL. `peak_rss` is in bytes and
-    covers the evaluator process and any children it waited for.
-    `strays` is true when processes were still in the group after the
-    evaluator exited. The harness kills them before it returns.
+    as `timed_out` with `signal` set to SIGKILL. `output_limited` is true
+    when stdout and stderr passed the output limit, and the harness then
+    killed the group in the same way. `peak_rss` is in bytes and covers the
+    evaluator process and any children it waited for. `strays` is true when
+    processes were still in the group after the evaluator exited. The
+    harness kills them before it returns.
+
+    `error` is the error line, chosen by the rule in `ErrorLine`. `messages` counts every level 0 `msg` line, including
+    the error line. `stderr` holds the plain text lines only, up to
+    `PLAIN_STDERR_LIMIT` bytes. `line_limit_exceeded` is true when a stderr
+    line was longer than the line limit.
     """
 
     evaluator: str
@@ -171,20 +233,18 @@ class RawResult:
     exit_code: int | None
     signal: int | None
     timed_out: bool
+    output_limited: bool
     elapsed: float
     peak_rss: int
     stdout: str
     stderr: str
     stdout_truncated: bool
     stderr_truncated: bool
-    messages: tuple[Message, ...]
+    error: Message | None
+    messages: int
+    line_limit_exceeded: bool
     strays: bool
     pgid: int
-
-    @property
-    def error(self) -> Message | None:
-        """The last level 0 message, which holds the evaluation error."""
-        return self.messages[-1] if self.messages else None
 
     @property
     def raw_msg(self) -> str | None:
@@ -219,11 +279,13 @@ def build_argv(evaluation: Evaluation) -> list[str]:
     if evaluation.json:
         argv.append("--json")
     match evaluation.store:
-        case ReadOnlyStore():
+        case ReadOnlyStore(None):
             pass
+        case ReadOnlyStore(url):
+            argv += ["--store", url]
         case LocalStore(root):
             argv += ["--read-write-mode", "--store", f"local?root={real_path(root)}"]
-    for name, value in evaluation.options:
+    for name, value in (*FIXED_SETTINGS, *evaluation.options):
         argv += ["--option", name, value]
     match evaluation.source:
         case Expression(text):
@@ -233,86 +295,213 @@ def build_argv(evaluation: Evaluation) -> list[str]:
     return argv
 
 
+_config_dir: str | None = None
+_config_lock = threading.Lock()
+
+
+def config_dir() -> str:
+    """An empty directory the harness owns, removed at exit.
+
+    `NIX_CONF_DIR`, `NIX_USER_CONF_FILES` and `XDG_CONFIG_HOME` point at it,
+    so the evaluator finds no `nix.conf` and no `registry.json`.
+    """
+    global _config_dir
+    with _config_lock:
+        if _config_dir is None:
+            _config_dir = real_path(tempfile.mkdtemp(prefix="evalanche-config-"))
+            atexit.register(shutil.rmtree, _config_dir, ignore_errors=True)
+        return _config_dir
+
+
 def build_env(evaluation: Evaluation) -> dict[str, str]:
+    """The evaluator environment, built from nothing but `PASSTHROUGH_ENV`."""
+    empty = config_dir()
     env = {
         "PATH": "/usr/bin:/bin",
-        "HOME": os.environ.get("HOME", "/homeless-shelter"),
+        "HOME": "/homeless-shelter",
         "NIX_PATH": "",
+        "NIX_CONF_DIR": empty,
+        "NIX_USER_CONF_FILES": empty,
+        "XDG_CONFIG_HOME": empty,
         "NO_COLOR": "1",
         "TERM": "dumb",
     }
-    # A build sandbox has no /nix/var, and the evaluators need a writable
-    # state directory to start.
-    if "NIX_STATE_DIR" in os.environ:
-        env["NIX_STATE_DIR"] = os.environ["NIX_STATE_DIR"]
+    env.update((name, os.environ[name]) for name in PASSTHROUGH_ENV if name in os.environ)
     if evaluation.limits.heap is not None:
         env["GC_MAXIMUM_HEAP_SIZE"] = evaluation.limits.heap
     env.update(evaluation.env)
     return env
 
 
-def parse_messages(stderr: str) -> tuple[Message, ...]:
-    """Level 0 `msg` lines from `--log-format internal-json` output."""
-    messages = []
-    for line in stderr.splitlines():
-        if not line.startswith("@nix "):
-            continue
-        try:
-            obj = json.loads(line[5:])
-        except ValueError:
-            continue
-        if not isinstance(obj, dict) or obj.get("action") != "msg" or obj.get("level") != 0:
-            continue
-        frames = tuple(
-            Frame(
-                raw_msg=str(f.get("raw_msg", "")),
-                file=f.get("file"),
-                line=f.get("line"),
-                column=f.get("column"),
-            )
-            for f in obj.get("trace") or ()
-            if isinstance(f, dict)
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def strip_ansi(text: str) -> str:
+    return ANSI.sub("", text)
+
+
+def parse_message(line: bytes) -> Message | None:
+    """The level 0 `msg` line in `line`, or None for any other line."""
+    if not line.startswith(b"@nix "):
+        return None
+    try:
+        obj = json.loads(line[5:])
+    except ValueError:
+        return None
+    if not isinstance(obj, dict) or obj.get("action") != "msg" or obj.get("level") != 0:
+        return None
+    frames = tuple(
+        Frame(
+            raw_msg=str(f.get("raw_msg", "")),
+            file=f.get("file"),
+            line=f.get("line"),
+            column=f.get("column"),
         )
-        messages.append(
-            Message(
-                msg=str(obj.get("msg", "")),
-                raw_msg=obj.get("raw_msg"),
-                file=obj.get("file"),
-                line=obj.get("line"),
-                column=obj.get("column"),
-                trace=frames,
-            )
-        )
-    return tuple(messages)
+        for f in obj.get("trace") or ()
+        if isinstance(f, dict)
+    )
+    return Message(
+        msg=str(obj.get("msg", "")),
+        raw_msg=obj.get("raw_msg"),
+        file=obj.get("file"),
+        line=obj.get("line"),
+        column=obj.get("column"),
+        trace=frames,
+    )
 
 
-class _Capture:
-    """Drains a pipe on a thread and keeps at most `limit` bytes."""
+class ErrorLine:
+    """Picks the error line from level 0 messages as they arrive.
 
-    def __init__(self, stream, limit: int):
-        self.chunks: list[bytes] = []
-        self.size = 0
-        self.truncated = False
+    The error line is the last message with a non-empty `raw_msg`. If there
+    is none, it is the last message whose `msg`, with ANSI codes removed,
+    starts with `error:`. `builtins.trace` output is a level 0 message with
+    an empty `raw_msg` and a `msg` that starts with `trace:`, so it never
+    counts. Out of memory under a heap cap is `error: out of memory` with no
+    `raw_msg`.
+    """
+
+    def __init__(self) -> None:
+        self.with_raw: Message | None = None
+        self.with_prefix: Message | None = None
+        self.count = 0
+
+    def add(self, message: Message) -> None:
+        self.count += 1
+        if message.raw_msg:
+            self.with_raw = message
+        elif strip_ansi(message.msg).startswith("error:"):
+            self.with_prefix = message
+
+    @property
+    def error(self) -> Message | None:
+        return self.with_raw or self.with_prefix
+
+
+class _Budget:
+    """The output limit shared by the stdout and stderr readers."""
+
+    def __init__(self, limit: int, on_exceeded) -> None:
         self.limit = limit
+        self.used = 0
+        self.exceeded = False
+        self.lock = threading.Lock()
+        self.on_exceeded = on_exceeded
+
+    def take(self, size: int) -> bool:
+        """Count `size` bytes, and return False once the limit is passed."""
+        with self.lock:
+            self.used += size
+            if self.used <= self.limit:
+                return True
+            first = not self.exceeded
+            self.exceeded = True
+        if first:
+            self.on_exceeded()
+        return False
+
+
+class _Stdout:
+    """Drains stdout on a thread and keeps it while the budget lasts."""
+
+    def __init__(self, stream, budget: _Budget):
+        self.chunks: list[bytes] = []
+        self.truncated = False
+        self.budget = budget
         self.thread = threading.Thread(target=self._drain, args=(stream,), daemon=True)
         self.thread.start()
 
     def _drain(self, stream) -> None:
         with stream:
             for data in iter(lambda: stream.read(65536), b""):
-                room = self.limit - self.size
-                if room <= 0:
+                if self.truncated or not self.budget.take(len(data)):
                     self.truncated = True
                     continue
-                if len(data) > room:
-                    data = data[:room]
-                    self.truncated = True
                 self.chunks.append(data)
-                self.size += len(data)
 
     def text(self) -> str:
         self.thread.join()
         return b"".join(self.chunks).decode(errors="replace")
+
+
+class _Stderr:
+    """Reads stderr line by line on a thread.
+
+    Each `@nix` line is parsed as it arrives and only the error line is
+    kept. Plain text lines are kept up to `PLAIN_STDERR_LIMIT` bytes. A line
+    longer than `line_limit` is skipped to its end.
+    """
+
+    def __init__(self, stream, budget: _Budget, line_limit: int):
+        self.plain: list[bytes] = []
+        self.plain_size = 0
+        self.truncated = False
+        self.line_limit_exceeded = False
+        self.errors = ErrorLine()
+        self.budget = budget
+        self.line_limit = line_limit
+        self.thread = threading.Thread(target=self._drain, args=(stream,), daemon=True)
+        self.thread.start()
+
+    def _drain(self, stream) -> None:
+        with stream:
+            while True:
+                line = stream.readline(self.line_limit + 1)
+                if not line:
+                    return
+                within = self.budget.take(len(line))
+                if len(line) > self.line_limit and not line.endswith(b"\n"):
+                    self.line_limit_exceeded = True
+                    self._skip_line(stream)
+                    continue
+                if not within:
+                    self.truncated = True
+                    continue
+                message = parse_message(line)
+                if message is not None:
+                    self.errors.add(message)
+                elif not line.startswith(b"@nix "):
+                    self._keep(line)
+
+    def _skip_line(self, stream) -> None:
+        while True:
+            rest = stream.readline(65536)
+            self.budget.take(len(rest))
+            if not rest or rest.endswith(b"\n"):
+                return
+
+    def _keep(self, line: bytes) -> None:
+        room = PLAIN_STDERR_LIMIT - self.plain_size
+        if len(line) > room:
+            self.truncated = True
+            line = line[:room]
+        if line:
+            self.plain.append(line)
+            self.plain_size += len(line)
+
+    def text(self) -> str:
+        self.thread.join()
+        return b"".join(self.plain).decode(errors="replace")
 
 
 def _group_alive(pgid: int) -> bool | None:
@@ -356,24 +545,28 @@ def evaluate(evaluation: Evaluation) -> RawResult:
         start_new_session=True,
     )
     pgid = proc.pid
-    stdout = _Capture(proc.stdout, evaluation.output_limit)
-    stderr = _Capture(proc.stderr, evaluation.output_limit)
-
     timed_out = threading.Event()
     reaped = threading.Lock()
     leader_alive = True
 
-    def on_timeout() -> None:
+    def kill(reason: threading.Event | None) -> None:
         # The leader is not reaped while this holds the lock, so its pid is
         # still the group id and the signal cannot reach a reused pid.
-        # A leader that has exited and waits to be reaped did not time out.
+        # A leader that has exited and waits to be reaped was not killed.
         with reaped:
             if not leader_alive:
                 return
             exited = os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
-            if exited is None:
-                timed_out.set()
+            if exited is None and reason is not None:
+                reason.set()
             _kill_group(pgid)
+
+    def on_timeout() -> None:
+        kill(timed_out)
+
+    budget = _Budget(evaluation.output_limit, lambda: kill(None))
+    stdout = _Stdout(proc.stdout, budget)
+    stderr = _Stderr(proc.stderr, budget, evaluation.line_limit)
 
     timer = None
     if evaluation.limits.timeout is not None:
@@ -415,6 +608,7 @@ def evaluate(evaluation: Evaluation) -> RawResult:
         time.sleep(0.01)
         state = _group_alive(pgid)
 
+    out = stdout.text()
     err = stderr.text()
     return RawResult(
         evaluator=evaluation.evaluator.name,
@@ -422,13 +616,16 @@ def evaluate(evaluation: Evaluation) -> RawResult:
         exit_code=os.WEXITSTATUS(status) if os.WIFEXITED(status) else None,
         signal=os.WTERMSIG(status) if os.WIFSIGNALED(status) else None,
         timed_out=killed,
+        output_limited=budget.exceeded,
         elapsed=elapsed,
         peak_rss=_peak_rss_bytes(rusage.ru_maxrss),
-        stdout=stdout.text(),
+        stdout=out,
         stderr=err,
         stdout_truncated=stdout.truncated,
         stderr_truncated=stderr.truncated,
-        messages=parse_messages(err),
+        error=stderr.errors.error,
+        messages=stderr.errors.count,
+        line_limit_exceeded=stderr.line_limit_exceeded,
         strays=strays,
         pgid=pgid,
     )

@@ -8,12 +8,16 @@ selection arrive in M2.
 [c15b]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225965009
 [c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
+[c16]: https://github.com/bippsoft/evalanche/issues/16#issuecomment-7245459354
+[c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 
 ## Baseline evaluation
 
 The evaluation of a target with no generated definitions. `fuzz` runs it under
 both evaluators before fuzzing, and a baseline that fails under either one is a
-target error. Settled in [#15][c15a].
+target error. Settled in [#15][c15a]. It runs with a 60 s timeout and no heap
+cap, and any outcome class other than `success` fails it, as settled in
+[#16][c16].
 
 ## Built-in table
 
@@ -22,6 +26,12 @@ types to bounds or rules, strategy parameters and near misses. It covers
 `ints.*`, `port`, `numbers.*`, `nonEmptyListOf`, `nonEmptyStr`,
 `singleLineStr`, `passwdEntry`, `shellPackage` and `luaInline`. Settled in
 [#17][c17] and [#23][c23].
+
+## Configuration isolation
+
+An evaluation reads no host or user Nix configuration, only the evaluator
+defaults, the nine fixed settings and any user override. Target loading is the
+exception, since it fetches. Settled in [#39][c39].
 
 ## Configuration target
 
@@ -49,6 +59,12 @@ A value drawn with extra weight because target code often mishandles it.
 An edge value is included only when it exercises the target module's logic,
 and scalar draws pick one with weight 1 in 4. Settled in [#17][c17].
 
+## Error line
+
+The `@nix` line a result is classified from. It is the last level 0 `msg` line
+with a non-empty `raw_msg`, or else the last one whose `msg` starts with
+`error:`. Settled in [#16][c16].
+
 ## Fixture directory
 
 The run-owned directory that generated path values point into. It holds a
@@ -68,6 +84,12 @@ The `options` and `exclude` prefixes that limit generation and export to part
 of the option tree. Each prefix is a list of strings such as
 `[ "services" "nginx" ]`, and the `--option` and `--exclude` flags override the
 fields. Option selection arrives in M2. Settled in [#15][c15b].
+
+## Outcome class
+
+The single class assigned to one raw evaluation result, such as `success`,
+`rejected` or `eval-error`. `src/evalanche/outcome.py` checks the classes in a
+fixed order. Settled in [#16][c16].
 
 ## Path shorthand
 

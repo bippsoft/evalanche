@@ -193,6 +193,20 @@ rec {
 
   inherit describe;
 
+  # Where the store copy of a flake lives. `dir` is the flake directory
+  # relative to the source root, which is empty unless the ref has `?dir=`.
+  flakeSource =
+    flake:
+    let
+      root = toString flake.sourceInfo.outPath;
+      path = toString flake.outPath;
+    in
+    {
+      inherit root;
+      inherit (flake.sourceInfo) narHash;
+      dir = if path == root then "" else pinnedLib.removePrefix "${root}/" path;
+    };
+
   # The evaluation of a target with `generated` appended to its modules. The
   # result is the configuration without `_module`, forced by `--strict`.
   evaluate =

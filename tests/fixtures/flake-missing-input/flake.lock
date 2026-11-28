@@ -1,0 +1,23 @@
+{
+  "nodes": {
+    "private": {
+      "locked": {
+        "lastModified": 1,
+        "narHash": "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "path": "/nonexistent/evalanche-private-input",
+        "type": "path"
+      },
+      "original": {
+        "path": "/nonexistent/evalanche-private-input",
+        "type": "path"
+      }
+    },
+    "root": {
+      "inputs": {
+        "private": "private"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

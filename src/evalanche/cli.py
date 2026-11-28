@@ -7,7 +7,6 @@ signature was found, and `2` for a usage error or a target error.
 import argparse
 import dataclasses
 import json
-import os
 import re
 import subprocess
 import sys
@@ -209,7 +208,7 @@ def run_fuzz(args: argparse.Namespace) -> int:
         f"target {loaded.name}: kind {loaded.kind}, lib {describe_lib(loaded)}",
         file=sys.stderr,
     )
-    baseline = targets.baseline(chosen, target)
+    baseline = targets.baseline(chosen, loaded)
     if not baseline.ok:
         raise targets.TargetError(
             f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
@@ -226,66 +225,37 @@ def run_schema(args: argparse.Namespace) -> int:
     """Export the option tree of a target under CppNix and print it."""
     target = targets.from_arguments(args.target, args.file)
     cppnix = evaluator(args, CPPNIX.name)
-    targets.load(cppnix, target)
-    options = (
-        (("extra-experimental-features", "nix-command flakes"),) if target.flakes else ()
-    )
-    # The export reads the target through the same store and configuration
-    # as loading it, so it gets the caller's Nix variables. A large target
-    # takes minutes and hundreds of megabytes to export, so the export runs
-    # without a timeout or a heap cap.
-    env = {
-        name: value
-        for name, value in os.environ.items()
-        if name.startswith("NIX_") and name != "NIX_PATH"
-    }
+    loaded = targets.load(cppnix, target)
+    # A large target takes minutes and hundreds of megabytes to export, so
+    # the export runs without a timeout or a heap cap.
     result = harness.evaluate(
         harness.Evaluation(
             cppnix,
-            harness.Expression(targets.schema_expression(target, args.fingerprint_depth)),
+            harness.Expression(
+                targets.schema_expression(loaded.locked, args.fingerprint_depth)
+            ),
             limits=harness.Limits(timeout=None, heap=None),
-            options=options,
-            env=env,
+            store=loaded.store_option(),
             json=True,
             output_limit=SCHEMA_OUTPUT_LIMIT,
         )
     )
+    if result.output_limited:
+        raise RuntimeError(
+            f"the schema of `{target.name}` is larger than {SCHEMA_OUTPUT_LIMIT} bytes"
+        )
     if result.exit_code != 0:
         raise targets.TargetError(
             f"schema export of `{target.name}` failed\n{export_error(result)}"
-        )
-    if result.stdout_truncated:
-        raise RuntimeError(
-            f"the schema of `{target.name}` is larger than {SCHEMA_OUTPUT_LIMIT} bytes"
         )
     sys.stdout.write(result.stdout)
     return EXIT_OK
 
 
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
-
 def export_error(result: harness.RawResult) -> str:
     """The error of a failed export with the position closest to it."""
-    if result.signal is not None:
-        return f"{result.evaluator}: killed by signal {result.signal}"
-    error = result.error
-    if error is None or error.raw_msg is None:
-        return f"{result.evaluator}: exit {result.exit_code}\n{result.stderr.strip()}"
-    message = ANSI.sub("", error.raw_msg)
-    if message.startswith(targets.ERROR_MARKER):
-        message = message[len(targets.ERROR_MARKER) :]
-    lines = [f"{result.evaluator}: {message}"]
-    # The trace runs from the innermost frame outwards. CppNix 2.36.0 puts
-    # the line and column into `file` as well.
-    frame = next((frame for frame in error.trace if frame.file is not None), None)
-    if frame is not None:
-        position = frame.file
-        suffix = f":{frame.line}:{frame.column}"
-        if frame.line is not None and not position.endswith(suffix):
-            position += suffix
-        lines.append(f"  at {position}")
-    return "\n".join(lines)
+    message = targets.failure_message(result).replace("\nat ", "\n  at ")
+    return f"{result.evaluator}: {message}"
 
 
 def main(argv: list[str] | None = None) -> int:
