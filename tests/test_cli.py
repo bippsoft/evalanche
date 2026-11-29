@@ -247,6 +247,25 @@ def test_missing_modules_is_a_target_error():
     assert "target `noModules`: missing attribute `modules`" in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("libRootString", "attribute `libRoot` must be a path, got a string"),
+        ("libRootWithoutLib", "attribute `libRoot` is set without `lib`"),
+        ("libRootMissing", f"attribute `libRoot` names `{FIXTURES}/absent`, which does not exist"),
+        (
+            "libRootFile",
+            f"attribute `libRoot` names `{MODULES}/port.nix`, which is not a directory",
+        ),
+    ],
+)
+def test_lib_root_errors_are_target_errors(name, message):
+    result = evalanche("fuzz", "-f", str(BAD_TARGET_FILE), name)
+    assert result.returncode == 2
+    assert f"target error: target `{name}`: {message}" in result.stderr
+    assert "baseline" not in result.stderr
+
+
 # Flakes.
 
 

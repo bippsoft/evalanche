@@ -8,6 +8,7 @@ reproducer text where the corpus path will go.
 from __future__ import annotations
 
 import json
+import os
 import platform
 import sys
 from collections.abc import Sequence
@@ -84,8 +85,21 @@ class Context:
         version = self.loaded.lib_version or "unknown version"
         rev = self.lib_rev()
         if rev is not None:
-            return f"nixpkgs {version}, pinned {rev[:7]}"
-        return f"{version}, {self.loaded.lib_source}"
+            line = f"nixpkgs {version}, pinned {rev[:7]}"
+        else:
+            line = f"{version}, {self.loaded.lib_source}"
+        return f"{line}, root {self.lib_root()}"
+
+    def lib_root(self) -> str:
+        """The lib root, relative to the target root when it lies under
+        it, or `unknown`."""
+        lib_root = self.loaded.lib_root
+        if lib_root is None:
+            return "unknown"
+        root = self.loaded.root
+        if os.path.commonpath([lib_root, root]) == root:
+            return os.path.relpath(lib_root, root)
+        return lib_root
 
     def evaluator(self, name: str) -> str:
         return f"{DISPLAY[name]} {self.versions[name]}"
@@ -443,6 +457,8 @@ def to_json(context: Context) -> dict:
             "version": loaded.lib_version,
             "source": loaded.lib_source,
             "rev": context.lib_rev(),
+            "root": loaded.lib_root,
+            "rootSource": loaded.lib_root_source,
         },
         "evaluators": dict(context.versions),
         "properties": list(context.properties),

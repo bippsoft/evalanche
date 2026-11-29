@@ -34,7 +34,9 @@ nix develop -c evalanche --version
 A target is an attrset `{ kind ? "modules"; modules; lib; specialArgs ? { }; class ? null; }`,
 evaluated with `lib.evalModules`. Any other attribute is a target error. A
 target that omits `lib` gets `inputs.nixpkgs.lib` when it comes from a flake
-with a `nixpkgs` input, and the pinned `lib` otherwise.
+with a `nixpkgs` input, and the pinned `lib` otherwise. A target that sets
+`lib` may also set `libRoot` to the path of its `lib` directory, for a `lib`
+that evalanche cannot locate itself.
 
 The target argument takes three forms.
 

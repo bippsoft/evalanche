@@ -1,6 +1,7 @@
 # Target loading. Every function here returns a normalised target
 #
-#   { name; kind; modules; lib; libSource; specialArgs; class; hints; }
+#   { name; kind; modules; lib; libSource; libRoot; libRootSource;
+#     specialArgs; class; hints; }
 #
 # or throws a message that starts with `errorMarker`, which the Python side
 # reports as a target error.
@@ -24,12 +25,28 @@ let
     "kind"
     "modules"
     "lib"
+    "libRoot"
     "specialArgs"
     "class"
     "hints"
   ];
 
   typeName = builtins.typeOf;
+
+  # The directory of the lib in use, read from the position of
+  # `lib.modules.evalModules`. It stays in `lib/modules.nix` after
+  # `lib.extend` and `lib // { }`, while `lib.evalModules` can point at an
+  # overlay. A lib without `lib.modules` gives null.
+  detectLibRoot =
+    lib:
+    let
+      position =
+        if builtins.isAttrs (lib.modules or null) then
+          builtins.unsafeGetAttrPos "evalModules" lib.modules
+        else
+          null;
+    in
+    if position == null then null else dirOf position.file;
 
   # Validate a target attrset of the `modules` kind. `defaultLib` is used when
   # the target omits `lib`, and `defaultLibSource` names where it came from.
@@ -39,12 +56,16 @@ let
       raw,
       defaultLib,
       defaultLibSource,
-      defaultLibRoot ? null,
     }:
     let
       kind = raw.kind or "modules";
       unknown = builtins.filter (attr: !builtins.elem attr modulesFields) (builtins.attrNames raw);
       lib = raw.lib or defaultLib;
+      detected = detectLibRoot lib;
+      declared = raw ? libRoot;
+      # `toString` keeps a declared path where it is, while string
+      # interpolation would copy it to the store outside the target root.
+      libRoot = if declared then toString raw.libRoot else detected;
     in
     if !builtins.isAttrs raw then
       fail name "expected an attrset, got a ${typeName raw}"
@@ -64,6 +85,14 @@ let
       fail name "attribute `lib` must be an attrset, got a ${typeName lib}"
     else if !(lib ? evalModules) then
       fail name "attribute `lib` has no `evalModules`"
+    else if declared && !builtins.isPath raw.libRoot then
+      fail name "attribute `libRoot` must be a path, got a ${typeName raw.libRoot}"
+    else if declared && !(raw ? lib) then
+      fail name "attribute `libRoot` is set without `lib`"
+    else if declared && !builtins.pathExists raw.libRoot then
+      fail name "attribute `libRoot` names `${libRoot}`, which does not exist"
+    else if declared && builtins.readFileType raw.libRoot != "directory" then
+      fail name "attribute `libRoot` names `${libRoot}`, which is not a directory"
     else if !builtins.isAttrs (raw.specialArgs or { }) then
       fail name "attribute `specialArgs` must be an attrset, got a ${typeName raw.specialArgs}"
     else if !(builtins.isNull (raw.class or null) || builtins.isString raw.class) then
@@ -76,8 +105,16 @@ let
         inherit (raw) modules;
         libSource = if raw ? lib then "target" else defaultLibSource;
         # The directory the lib in use lives in, when it is known, so that
-        # trace frames inside it are not taken for target frames.
-        libRoot = if raw ? lib then null else defaultLibRoot;
+        # trace frames inside it are not taken for target frames. A declared
+        # `libRoot` wins over detection.
+        inherit libRoot;
+        libRootSource =
+          if declared then
+            "declared"
+          else if detected != null then
+            "detected"
+          else
+            null;
         specialArgs = raw.specialArgs or { };
         class = raw.class or null;
         hints = raw.hints or { };
@@ -89,7 +126,6 @@ let
       {
         defaultLib = flake.inputs.nixpkgs.lib;
         defaultLibSource = "inputs.nixpkgs";
-        defaultLibRoot = toString flake.inputs.nixpkgs.outPath;
       }
     else
       {
@@ -203,7 +239,7 @@ rec {
   inherit describe;
 
   # What loading reads: the description and the root of the lib in use.
-  loadInfo = target: describe target // { inherit (target) libRoot; };
+  loadInfo = target: describe target // { inherit (target) libRoot libRootSource; };
 
   # Where the store copy of a flake lives. `dir` is the flake directory
   # relative to the source root, which is empty unless the ref has `?dir=`.

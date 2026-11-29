@@ -39,7 +39,7 @@ from evalanche.constraints import Constraint, NonEmptyList
 from evalanche.strategies import HINTED, Analysis, Option
 from evalanche.values import Attrs, List, NearMiss, Value
 
-SCHEME = 1
+SCHEME = 2
 
 VALID_INPUT = "valid-input"
 DIFFERENTIAL = "differential"

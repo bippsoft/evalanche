@@ -119,7 +119,10 @@ class LoadedTarget:
     `root` is the canonical directory that report positions are relative
     to. It is the flake directory in the store, the directory of a target
     file, or the common parent of shorthand modules. `lib_root` is the
-    canonical directory of the lib in use, or None when it is not known.
+    canonical `lib` directory of the lib in use, or None when it is not
+    known. `lib_root_source` is `detected` when loading read it from the
+    position of `lib.modules.evalModules`, `declared` when the target sets
+    `libRoot`, and None with no lib root.
     """
 
     target: Target
@@ -131,6 +134,7 @@ class LoadedTarget:
     lib_version: str | None
     root: str
     lib_root: str | None
+    lib_root_source: str | None
 
     @property
     def name(self) -> str:
@@ -411,9 +415,7 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         info = evaluate_json(evaluator, expression, target.flakes)
         locked = target
         root = target_root(target)
-    lib_root = info.get("libRoot")
-    if info["lib"]["source"] == "pinned":
-        lib_root = str(Path(harness.real_path(pinned_lib())).parent)
+    lib_root = info["libRoot"]
     return LoadedTarget(
         target=original,
         locked=locked,
@@ -424,6 +426,7 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         lib_version=info["lib"]["version"],
         root=harness.real_path(root),
         lib_root=None if lib_root is None else harness.real_path(lib_root),
+        lib_root_source=info["libRootSource"],
     )
 
 

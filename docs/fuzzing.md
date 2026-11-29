@@ -183,13 +183,26 @@ would change with the checkout location. A quoted builtin name such as `'builtin
 as an option path in `` `a.b' `` stay as they are.
 
 A target frame is a frame whose canonical file lies under the target root
-and outside the root of the lib in use. The root is the flake directory in the
+and not under the lib root. The target root is the flake directory in the
 store, the directory of a target file, or the common parent of shorthand
-modules. The pinned lib and `inputs.nixpkgs.lib` have a known root, and a lib
-the target brings itself does not.
+modules. The lib root is the canonical `lib` directory of the lib in use.
+Loading reads it as the directory of
+`builtins.unsafeGetAttrPos "evalModules" lib.modules` for the pinned lib,
+`inputs.nixpkgs.lib` and a target `lib` alike, so a copy of `lib` under the
+target root is not target code. Frames are never classified by file names
+such as `lib/modules.nix`, since other projects have files of that name.
+
+A target may declare the lib root with `libRoot`, a path that wins over
+detection. It is read with `toString`, so a flake's `./nixpkgs/lib` stays
+inside the flake's store copy. A `libRoot` that is not a path, a `libRoot`
+without `lib`, and a path that does not exist or is not a directory are
+target errors. A lib without `lib.modules` and no `libRoot` has no lib root,
+and every frame under the target root counts.
 
 The id is the first 8 hex digits of sha256 over the scheme version and the
-components, each written `name=value` and joined by NUL bytes.
+components, each written `name=value` and joined by NUL bytes. The scheme is
+`2` since the lib root rule of #40, which moved positions for targets with a
+copy of `lib` under the root.
 
 When Lix gives a different class for a shrunk example, the run records a
 `differential` signature with `foundBy` set to `valid-input`. Its components
@@ -200,7 +213,10 @@ are the `valid-input` components plus `lixOutcome`. This is a stand-in until
 
 The human report goes to stdout after the run, and progress goes to stderr.
 The header names the target, root, lib, evaluators, host, properties,
-`--option` overrides, limits, the run and the seed. The coverage list follows,
+`--option` overrides, limits, the run and the seed. The `lib` line ends with
+`root <path>`, relative to the target root when the lib root lies under it,
+or `root unknown`. The JSON report has the same in `lib.root`, absolute or
+`null`, and `lib.rootSource`, which is `detected`, `declared` or `null`. The coverage list follows,
 then one block per signature in order of first appearance, with cross-check
 signatures last.
 

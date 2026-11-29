@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 
 from evalanche import harness, reproducer, signature, targets
-from evalanche.evaluators import EVALUATORS
+from evalanche.evaluators import EVALUATORS, pinned_lib
 from evalanche.fuzz import derive_limits
 from evalanche.harness import RawResult
 from evalanche.outcome import Outcome
@@ -29,10 +29,10 @@ from evalanche.targets import Baseline, BaselineResult
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
-def evalanche(*args: str) -> subprocess.CompletedProcess:
+def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["evalanche", "fuzz", *args],
-        cwd=FIXTURES,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
@@ -197,6 +197,97 @@ def test_remote_flake_reproducer_reads_the_locked_ref(tmp_path):
         evalanche("--json", "--max-examples", "200", "--seed", "1", f"git+file://{repo}#planted").stdout
     )
     assert report["target"]["ref"] == ref
+
+
+# The lib root.
+
+
+def vendored(tmp_path: Path) -> Path:
+    """The `vendored` fixture directory with a copy of the pinned `lib` at
+    `vendor/lib`, under a fresh directory outside any git tree."""
+    directory = tmp_path / "vendored"
+    shutil.copytree(FIXTURES / "fuzz" / "vendored", directory)
+    shutil.copytree(
+        pinned_lib(),
+        directory / "vendor" / "lib",
+        ignore=shutil.ignore_patterns("tests"),
+        copy_function=shutil.copyfile,
+    )
+    for path in (directory / "vendor").rglob("*"):
+        if path.is_dir():
+            path.chmod(0o755)
+    return directory
+
+
+def to_int_report(*args: str, cwd: Path) -> dict:
+    result = evalanche("--json", "--max-examples", "50", "--seed", "1", *args, cwd=cwd)
+    assert result.returncode == 1, result.stderr
+    return json.loads(result.stdout)
+
+
+def to_int_position(report: dict) -> str:
+    (failure,) = report["failures"]
+    assert failure["signature"]["message"].startswith("toInt: Could not convert")
+    return failure["signature"]["position"]
+
+
+@pytest.mark.parametrize("form", ["flake", "target-file"])
+def test_vendored_lib_frames_are_not_target_frames(tmp_path, form):
+    directory = vendored(tmp_path)
+    if form == "flake":
+        report = to_int_report("./vendored#vendored", cwd=tmp_path)
+    else:
+        report = to_int_report("-f", "targets.nix", "vendored", cwd=directory)
+    assert report["signatureScheme"] == 2
+    assert to_int_position(report) == "to-int.nix:12"
+    root = report["target"]["root"]
+    assert report["lib"]["root"] == os.path.join(root, "vendor", "lib")
+    assert report["lib"]["rootSource"] == "detected"
+    (failure,) = report["failures"]
+    for name, evaluator in failure["evaluators"].items():
+        files = {frame["file"] for frame in evaluator["trace"]}
+        assert files == {"to-int.nix"}, name
+
+
+def test_lib_without_modules_has_no_lib_root(tmp_path):
+    directory = vendored(tmp_path)
+    report = to_int_report("-f", "targets.nix", "noModules", cwd=directory)
+    assert report["lib"]["root"] is None
+    assert report["lib"]["rootSource"] is None
+    # Every frame under the target root counts, so the position lies in
+    # the copy of `lib`.
+    assert to_int_position(report).startswith("vendor/lib/strings.nix:")
+
+    result = evalanche("--max-examples", "1", "-f", "targets.nix", "noModules", cwd=directory)
+    assert re.search(r"^lib +\S+, target, root unknown$", result.stdout, re.M)
+
+
+def test_declared_lib_root_wins(tmp_path):
+    directory = vendored(tmp_path)
+    report = to_int_report("-f", "targets.nix", "declared", cwd=directory)
+    assert report["lib"]["root"] == os.path.join(report["target"]["root"], "vendor", "lib")
+    assert report["lib"]["rootSource"] == "declared"
+    assert to_int_position(report) == "to-int.nix:12"
+
+    result = evalanche("--max-examples", "1", "-f", "targets.nix", "declared", cwd=directory)
+    assert re.search(r"^lib +\S+, target, root vendor/lib$", result.stdout, re.M)
+
+
+def test_shorthand_inside_nixpkgs_keeps_its_target_frames():
+    # The pinned lib's root is its `lib` directory and not the nixpkgs
+    # tree, so a module elsewhere in the tree still has target frames.
+    cppnix = next(e for e in EVALUATORS if e.name == "cppnix")
+    lib = harness.real_path(pinned_lib())
+    module = Path(lib).parent / "nixos" / "modules" / "misc" / "assertions.nix"
+    loaded = targets.load(cppnix, targets.from_paths([str(module)]))
+    assert loaded.root == str(module.parent)
+    assert loaded.lib_root == lib
+    assert loaded.lib_root_source == "detected"
+    roots = signature.Roots(loaded.root, loaded.lib_root)
+    frame = harness.Frame("while evaluating", str(module), 3, 1)
+    assert roots.relative(frame) == signature.Position("assertions.nix", 3, 1)
+    inside = harness.Frame("while evaluating", f"{lib}/modules.nix", 3, 1)
+    assert roots.relative(inside) is None
 
 
 # A flake on GitHub at a fixed rev. The flake check has no network, so this

@@ -15,6 +15,7 @@ selection arrive in M2.
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
+[c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 
 ## Adding field
@@ -214,6 +215,27 @@ signature `invalid value accepted`. Settled in [#17][c17].
 
 The reproducer `run` command, which applies configuration isolation outside
 evalanche. Settled in [#39][c39].
+
+## Lib root
+
+The canonical `lib` directory of the lib in use. Frames under it are never
+target frames. Settled in [#40][c40].
+
+## Lib root detection
+
+Reading the lib root as the directory of
+`unsafeGetAttrPos "evalModules" lib.modules`. It applies to every lib source.
+Settled in [#40][c40].
+
+## Lib root source
+
+`detected`, `declared` or `null`, reported as `lib.rootSource`. Settled in
+[#40][c40].
+
+## `libRoot`
+
+The target attribute that declares the lib root as a path, overriding
+detection. Settled in [#40][c40].
 
 ## Lowest generated priority
 
@@ -426,8 +448,8 @@ in [#15][c15a].
 
 ## Target frame
 
-A trace frame whose canonical file lies under the target root and outside the
-`lib` in use. Settled in [#14][c14].
+A trace frame whose canonical file lies under the target root and not under the
+lib root. Settled in [#14][c14] and revised in [#40][c40].
 
 ## Target kind
 
