@@ -4,7 +4,8 @@ The line opens a new private store, which fetches the pinned nixpkgs. The
 flake checks have no network, so the new store is replaced with one store
 for each evaluator, seeded once per session with the pinned source from the
 caller's store. The checks add that source to their store first. The line
-runs under `/bin/sh`, which checks its quoting.
+runs under `/bin/sh` with `exec`, which checks its quoting and passes a
+signal death through.
 """
 
 from __future__ import annotations
@@ -58,7 +59,9 @@ def command(text: str, path: Path, evaluator) -> list[str]:
     words = line.split(" ")
     assert words.count("nix-instantiate") == 1 and words[-1] == "THIS_FILE", line
     line = line.replace(" nix-instantiate ", f" {binary} ", 1).removesuffix("THIS_FILE")
-    return ["/bin/sh", "-c", f'{line}"$0"', str(path)]
+    # `exec` keeps a signal death visible, since dash, the `/bin/sh` of
+    # Ubuntu, forks the command and reports SIGABRT as exit 134.
+    return ["/bin/sh", "-c", f'exec {line}"$0"', str(path)]
 
 
 def run(text: str, path: Path, evaluator, **kwargs) -> subprocess.CompletedProcess:

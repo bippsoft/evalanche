@@ -181,7 +181,7 @@ class Planted:
             if expected.expected is not None:
                 assert f"# expected  {expected.expected}" in text
             codes = reproducer_codes(text, report, tmp_path)
-            assert codes == expected.reproducer
+            assert codes == expected.reproducer, codes
         if self.layout is not None:
             human = row.execute(json=False, workdir=tmp_path / "work")
             assert human.code == 1, human.stderr
