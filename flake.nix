@@ -172,7 +172,7 @@
                 env = evaluatorEnv pkgs;
               }
               ''
-                python3 -m pytest -p no:cacheprovider $src/tests/test_constraints.py
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_constraints.py
                 touch $out
               '';
 
@@ -208,7 +208,7 @@
                 export NIX_LOG_DIR=$TMPDIR/log
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
-                python3 -m pytest -p no:cacheprovider tests/test_cli.py
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_cli.py
                 touch $out
               '';
 
@@ -255,7 +255,7 @@
                 printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
                 ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
                   store add --mode nar --name source ${nixpkgs}
-                python3 -m pytest -p no:cacheprovider tests/test_fuzz.py tests/test_catalogue.py
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_fuzz.py tests/test_catalogue.py
                 touch $out
               '';
 
@@ -293,7 +293,7 @@
                 mkdir -p $HOME $NIX_CONF_DIR
                 ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
                   store add --mode nar --name source ${nixpkgs}
-                python3 -m pytest -p no:cacheprovider tests/test_hints.py
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_hints.py
                 touch $out
               '';
 
@@ -330,7 +330,7 @@
                 mkdir -p $HOME $NIX_CONF_DIR
                 ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
                   store add --mode nar --name source ${nixpkgs}
-                python3 -m pytest -p no:cacheprovider tests/test_invalid.py
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_invalid.py
                 touch $out
               '';
 
@@ -361,7 +361,7 @@
               }
               ''
                 export NIX_STATE_DIR=$TMPDIR/state
-                python3 -m pytest -p no:cacheprovider $src/tests/test_strategies.py
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_strategies.py
                 touch $out
               '';
 
@@ -385,7 +385,7 @@
               }
               ''
                 export NIX_STATE_DIR=$TMPDIR/state
-                python3 -m pytest -p no:cacheprovider $src/tests/test_harness.py $src/tests/test_outcome.py
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_harness.py $src/tests/test_outcome.py
                 touch $out
               '';
         }

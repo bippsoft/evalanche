@@ -123,7 +123,10 @@ and scalar draws pick one with weight 1 in 4. Settled in [#17][c17].
 
 The `@nix` line a result is classified from. It is the last level 0 `msg` line
 with a non-empty `raw_msg`, or else the last one whose `msg` starts with
-`error:`. Settled in [#16][c16].
+`error:`. Settled in [#16][c16]. On x86_64 both evaluators print a native
+stack overflow as the plain stderr line
+`error: stack overflow (possible infinite recursion)`, which counts as a
+`msg` with no `raw_msg`, as measured in #28.
 
 ## Expect entry
 

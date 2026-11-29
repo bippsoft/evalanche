@@ -16,7 +16,7 @@ import re
 import signal
 from collections.abc import Callable, Collection
 
-from evalanche.harness import Message, RawResult, strip_ansi
+from evalanche.harness import STACK_OVERFLOW_LINE, Message, RawResult, strip_ansi
 
 GENERATED_FILE = re.compile(r"<evalanche-generated-\d+>")
 
@@ -229,6 +229,9 @@ def stack_overflow(result: RawResult, text: str | None) -> bool:
         "max-call-depth exceeded" in text
         or "stack overflow (possible infinite recursion)" in text
     ):
+        return True
+    # On x86_64 both evaluators print a plain text line and exit 1.
+    if result.exit_code == 1 and STACK_OVERFLOW_LINE in result.stderr:
         return True
     # On aarch64 both evaluators die with SIGSEGV and print nothing.
     return result.signal == signal.SIGSEGV and text is None

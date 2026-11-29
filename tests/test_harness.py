@@ -4,6 +4,7 @@ Run inside `nix develop` with `python3 -m unittest discover -s tests`, or
 through `nix flake check`. Every test runs once per evaluator.
 """
 
+import io
 import json
 import os
 import platform
@@ -20,6 +21,8 @@ from unittest import mock
 
 from evalanche.evaluators import CPPNIX, LIX
 from evalanche.harness import (
+    _Budget,
+    _Stderr,
     FIXED_SETTINGS,
     Evaluation,
     Expression,
@@ -459,6 +462,33 @@ class CppNixHarness(HarnessCases, unittest.TestCase):
 
 class LixHarness(HarnessCases, unittest.TestCase):
     evaluator = LIX
+
+
+class PlainErrorLineTests(unittest.TestCase):
+    def read(self, data: bytes):
+        stderr = _Stderr(io.BytesIO(data), _Budget(2**20, lambda: None), 2**20)
+        text = stderr.text()
+        return stderr, text
+
+    def test_plain_stack_overflow_line_is_the_error_line(self):
+        # The stderr of both evaluators on x86_64, as measured in #28.
+        stderr, text = self.read(b"error: stack overflow (possible infinite recursion)\n")
+        self.assertEqual(text, "error: stack overflow (possible infinite recursion)\n")
+        self.assertEqual(stderr.errors.count, 1)
+        error = stderr.errors.error
+        self.assertIsNone(error.raw_msg)
+        self.assertEqual(error.msg, "error: stack overflow (possible infinite recursion)")
+
+    def test_nix_line_wins_over_the_plain_line(self):
+        nix = json.dumps({"action": "msg", "level": 0, "msg": "error: x", "raw_msg": "x"})
+        data = b"error: stack overflow (possible infinite recursion)\n@nix " + nix.encode() + b"\n"
+        stderr, _ = self.read(data)
+        self.assertEqual(stderr.errors.error.raw_msg, "x")
+
+    def test_other_plain_lines_are_not_error_lines(self):
+        stderr, _ = self.read(b"error: something else\nwarning: stack overflow\n")
+        self.assertIsNone(stderr.errors.error)
+        self.assertEqual(stderr.errors.count, 0)
 
 
 class ArgvTests(unittest.TestCase):

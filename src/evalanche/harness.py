@@ -72,6 +72,11 @@ PASSTHROUGH_ENV = (
     "NIX_DAEMON_SOCKET_PATH",
 )
 
+# The line both evaluators print on x86_64 when their SIGSEGV handler
+# recognises a native stack overflow. It is plain text on stderr, not an
+# `@nix` line, since the handler bypasses the logger. They then exit 1.
+STACK_OVERFLOW_LINE = "error: stack overflow (possible infinite recursion)"
+
 # Seconds to wait for a killed process group to disappear.
 GROUP_EXIT_GRACE = 5.0
 
@@ -374,6 +379,14 @@ def parse_message(line: bytes) -> Message | None:
     )
 
 
+def plain_message(line: bytes) -> Message | None:
+    """The message for a plain text stderr line that is an error line."""
+    text = strip_ansi(line.decode(errors="replace")).strip()
+    if text != STACK_OVERFLOW_LINE:
+        return None
+    return Message(msg=text, raw_msg=None, file=None, line=None, column=None, trace=())
+
+
 class ErrorLine:
     """Picks the error line from level 0 messages as they arrive.
 
@@ -382,7 +395,8 @@ class ErrorLine:
     starts with `error:`. `builtins.trace` output is a level 0 message with
     an empty `raw_msg` and a `msg` that starts with `trace:`, so it never
     counts. Out of memory under a heap cap is `error: out of memory` with no
-    `raw_msg`.
+    `raw_msg`. The plain text `STACK_OVERFLOW_LINE` counts as a message
+    with that `msg` and no `raw_msg`.
     """
 
     def __init__(self) -> None:
@@ -486,6 +500,9 @@ class _Stderr:
                     self.errors.add(message)
                 elif not line.startswith(b"@nix "):
                     self._keep(line)
+                    plain = plain_message(line)
+                    if plain is not None:
+                        self.errors.add(plain)
 
     def _skip_line(self, stream) -> None:
         while True:

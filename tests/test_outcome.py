@@ -306,6 +306,16 @@ class SyntheticShapes(unittest.TestCase):
     def test_other_exit_code_is_a_crash(self):
         self.assertEqual(classify(synthetic(exit_code=2)), Outcome.CRASH)
 
+    def test_plain_stack_overflow_line_is_a_stack_overflow(self):
+        # Both evaluators on x86_64, as measured in #28.
+        line = "error: stack overflow (possible infinite recursion)"
+        self.assertEqual(
+            classify(synthetic(exit_code=1, stderr=line + "\n")), Outcome.STACK_OVERFLOW
+        )
+        error = Message(msg=line, raw_msg=None, file=None, line=None, column=None, trace=())
+        result = synthetic(exit_code=1, stderr=line + "\n", error=error, messages=1)
+        self.assertEqual(classify(result), Outcome.STACK_OVERFLOW)
+
     def test_exit_1_without_an_error_line_is_a_crash(self):
         self.assertEqual(classify(synthetic(exit_code=1)), Outcome.CRASH)
 
