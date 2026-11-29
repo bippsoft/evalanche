@@ -74,6 +74,12 @@ standalone reproducer. `--json` prints the same report as one JSON document.
 Without `--time-budget` or `--max-examples` a run stops after 1000 examples.
 `docs/fuzzing.md` describes the loop, the flags, the limits and the report.
 
+`--invalid` turns on invalid mode. Each generated value is replaced by a
+near miss, such as a bound plus or minus one or `null` without `nullOr`, at
+rate 0.05, and `--invalid-rate RATE` sets another rate. A rejection
+of a near miss is expected, and a configuration that accepts one is
+reported as `invalid value accepted` with the option path and the type.
+
 A target's `hints` attrset and each repeatable `--hints FILE` shape the
 generated values by option path or type, and their `expect` entries mark a
 deliberate throw as `expected-error`. `--no-hints` drops the target's own
@@ -96,6 +102,10 @@ cases under both pinned evaluators.
 `tests/test_fuzz.py` fuzzes the fixtures in `tests/fixtures/fuzz`, among them
 a module with a planted bug, and runs each printed reproducer under both
 evaluators.
+
+`tests/test_invalid.py` fuzzes the fixtures in `tests/fixtures/invalid` in
+invalid mode, among them a module whose type checks are too loose, and runs
+the reproducers of the near misses it accepts.
 
 `tests/test_hints.py` loads the hint fixtures in `tests/fixtures/hints`,
 checks every load error, fuzzes with and without hints, and runs the

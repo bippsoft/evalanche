@@ -128,6 +128,53 @@ Three rules come from evaluation and are not in #17.
   `builtins.storeDir` as the evaluator reports it, read once per run by
   `read_store_dir`.
 
+## Near misses
+
+Invalid mode (#17) draws a near miss at each slot at the run's rate.
+`Generator(..., invalid=RATE)` builds the slot strategies, and a second
+generator at rate 0 serves the subtrees where no near miss is drawn. The
+valid value is the simplest choice of a slot, so shrinking keeps a near
+miss only where the failure needs it. A near miss is a value the whole type
+of the slot refuses, which `Generator.rejects` decides from the type. A
+type it cannot decide, such as an unknown or hinted type, gets none.
+
+- **Table rows**: the near misses of the row in `constraints.py` from #23,
+  such as `lo-1` and `hi+1`, `[]` for `nonEmptyListOf`, `""` for
+  `nonEmptyStr` and a stub without `shellPath` for `shellPackage`.
+- **Wrong kinds**: `null`, `false`, `1`, `1.5` and `"x"`, kept where the type
+  refuses them. This gives a wrong scalar kind and `null` without `nullOr`.
+- **`strMatching`**: a fixed list of short strings, kept where Nix refuses
+  them. Nix matches with POSIX extended regex and Python `re` reads some
+  patterns otherwise. `[[:alpha:]]+` matches `"x"` in Nix and not in Python,
+  where `[[:alpha:]]` is a set of characters followed by `]`. So
+  `confirm_pattern_misses` runs `builtins.match` under CppNix once per
+  distinct pattern at the start of a run, and only the strings it refuses are
+  near misses. A pattern Nix cannot compile gets none.
+- **`enum`**: a string no `enum` holds.
+- **`path`**: a relative string, an absolute path outside the store and a
+  store path, kept by the `pathWith` rule.
+- **`attrTag`**: a value with two tags.
+- **Conflicting definitions**: at an option of type `bool`, `int`, `float`,
+  `str`, `enum`, `strMatching` or a bounded int row, two different values
+  under `lib.mkMerge`, which `mergeEqualOption` refuses (#18). The generated
+  module then names `lib` in its arguments.
+- **Wrappers**: `nullOr`, `unique`, `either` and `coercedTo` offer the near
+  misses of their inner types, kept where the whole type refuses them.
+
+No near miss is drawn below `either` or `coercedTo`, since the branch the
+module system picks by its shallow check can differ from the one the value
+came from, and the coercion can change the value. None is drawn below
+`functionTo`, whose body is checked only when the function is called, or
+below `deferredModule`, whose definitions are checked only where the module
+is used. `tests/test_strategies.py` draws every schema fixture in invalid
+mode and checks under both evaluators that forcing each near miss fails.
+
+The pinned lib checks `listOf`, `attrsOf`, `nullOr`, `either`, `coercedTo`
+and `addCheck` through `merge.v2`, and its rejection reads
+``A definition for option `P' is not of type `T'. TypeError: `` followed by
+the head error and the `Definition values` block. `outcome.py` reads both
+forms as a type-check rejection.
+
 ## Coverage list
 
 `coverage.build` walks the option tree from the root and emits one entry per

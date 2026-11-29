@@ -295,6 +295,43 @@
                 touch $out
               '';
 
+          # Fuzz the invalid-mode fixtures under both evaluators and run the
+          # reproducers of the near misses they accept, which fetch the
+          # pinned nixpkgs from a private store as `fuzz` does.
+          invalid =
+            pkgs.runCommand "evalanche-invalid"
+              {
+                nativeBuildInputs = [
+                  evalanche
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./tests/test_invalid.py
+                    ./tests/fixtures/invalid
+                  ];
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                cp -r $src/tests tests
+                chmod -R u+w tests
+                export HOME=$TMPDIR/home
+                export NIX_STORE_DIR=$TMPDIR/store
+                export NIX_STATE_DIR=$TMPDIR/state
+                export NIX_LOG_DIR=$TMPDIR/log
+                export NIX_CONF_DIR=$TMPDIR/conf
+                mkdir -p $HOME $NIX_CONF_DIR
+                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
+                  store add --mode nar --name source ${nixpkgs}
+                python3 -m pytest -p no:cacheprovider tests/test_invalid.py
+                touch $out
+              '';
+
           # The harness and outcome tests run both evaluators. They read the host store
           # and need only a state directory of their own.
           # Draw generated modules for every fixture schema and check under

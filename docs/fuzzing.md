@@ -109,6 +109,52 @@ message. Each failed assertion message gets an entry with the path
 check. With `--strict`, a `high-rejection` entry makes the run exit 3 at the
 end unless a failure was found, which exits 1.
 
+## Invalid mode
+
+`--invalid` turns on invalid mode from #17 for `valid-input` at rate 0.05,
+and `--invalid-rate RATE` turns it on at any rate from 0 to 1. Each value
+slot draws a near miss at that rate, and without either flag the rate is 0.
+`--invalid` takes no value, and giving both flags is a usage error with exit
+`2`. Only `valid-input` draws near misses. `fuzz.invalid_rate`
+gives 0 for any other property, so the `merge` loop draws at rate 0 as #18
+decided.
+
+A slot is a position the module system checks on its own, which is an
+option, a list or attrset element, a freeform value or an `attrTag` tag
+value. `docs/generation.md` lists the near misses. The drawn value is
+wrapped in a `NearMiss` node that prints as its value, and
+`Placeholders.marks` finds every near miss of a candidate with its option
+path in placeholder form, its concrete path and its type.
+
+The outcome classes do not change. A rejection whose option leads to a near
+miss, or that a near miss leads to, is the expected outcome. Both paths are
+cut at the first list element first, since a `listOf` location names the
+definition and not the index. Such a rejection is counted as refused at a
+near miss and is left out of the rejection rate of its path, so invalid mode
+does not raise `high-rejection` entries. A rejection elsewhere in a
+candidate with a near miss counts as it does outside invalid mode.
+
+A candidate with a near miss whose class is `success` is the property
+verdict `invalid-accepted` from #16. It signs with property `valid-input`,
+outcome `invalid-accepted`, the message `invalid value accepted`, the
+option path of the first near miss in path order and its type, which is the
+type `description`, or the `name` when the description is null. The verdict
+shrinks and cross-checks like a bug candidate, and shrinking moves every
+other slot back to its valid value. An `eval-error` from target code that
+read an accepted near miss stays an `eval-error`.
+
+The block of an `invalid-accepted` signature shows `type` and `value` in
+place of `at`. The header gains an `invalid` line with the rate, the
+candidates with a near miss and the rejections at one. In `--json`,
+`run.invalid` holds `rate`, `candidates` and `refused`, every
+`signature` gains `type`, and each failure gains `nearMiss` with the
+concrete `path` and the Nix `value`, or `null`.
+
+The reproducer forces the configuration with `builtins.deepSeq` and then
+throws `invalid value accepted: <path> = <value> passed `<type>'`, so it
+exits 1 while the type accepts the value. Once the check refuses it, the
+reproducer fails with the rejection instead.
+
 ## Signatures
 
 A class with a message signs with the normalised CppNix message, the option
@@ -189,6 +235,15 @@ empty list, a clean module, a throw that only CppNix reaches, a loop that
 times out, a failing assertion with generated input, a failing assertion in
 the baseline, and a baseline warning that `--option abort-on-warn true`
 turns into an error.
+
+`checks.<system>.invalid` runs `tests/test_invalid.py` with a private store
+in the same way. `tests/fixtures/invalid/loose.nix` has a hand-written
+`port` type whose check lets 65536 through and a string type whose check
+lets `null` through, and the test expects both `invalid-accepted`
+signatures and runs their reproducers. `strict.nix` uses standard types
+only, and every near miss it draws must be refused. `targets.nix` holds a
+`range` hint narrower than its type and Python hints that draw from
+`ctx.invalid`.
 
 A remote flake target is tested with a `git+file` repository that the test
 commits from `tests/fixtures/fuzz/remote-flake`. It is locked by rev and NAR

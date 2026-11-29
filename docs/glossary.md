@@ -182,8 +182,8 @@ It stops the run with exit `2`. Settled in [#16][c16].
 ## Invalid mode
 
 The optional mode that draws near misses at a set rate and expects their
-rejection. The rate is 0 by default and 0.05 when the flag is given without a
-value. A near miss that evaluates without error produces a finding with the
+rejection. The rate is 0 by default, 0.05 with `--invalid`, and set with
+`--invalid-rate`. A near miss that evaluates without error produces a finding with the
 signature `invalid value accepted`. Settled in [#17][c17].
 
 ## Isolated run line
@@ -208,6 +208,13 @@ outcome unchanged. The relations are `drop-losers`, `permute`, `split-merge`,
 An attrset of options or a submodule value, where a wrapper applies to every
 option below it. It takes `mkIf`, `mkMerge` and `mkOverride` and never
 `mkOrder`. Settled in [#18][c18].
+
+## Near miss
+
+A value that invalid mode draws for a slot and that the slot's whole type
+refuses, such as a bound plus or minus one, a wrong scalar kind, `null`
+without `nullOr` or conflicting definitions. Settled in [#17][c17], with the
+table near misses in [#23][c23] and conflicting definitions in [#18][c18].
 
 ## No finite value
 

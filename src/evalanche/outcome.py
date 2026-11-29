@@ -76,7 +76,13 @@ EXPECTED = frozenset(
 )
 
 UNKNOWN_OPTION = re.compile(r"The option `.*' does not exist\. Definition values:", re.S)
-TYPE_CHECK = re.compile(r"A definition for option `.*' is not of type `.*'\. Definition values:", re.S)
+# A type with a `v2` merge, such as `listOf`, `attrsOf`, `nullOr`, `either`
+# or `addCheck` in the pinned lib, puts `TypeError: ` and the head error of
+# its check before the definitions.
+TYPE_CHECK = re.compile(
+    r"A definition for option `.*' is not of type `.*'\. (?:TypeError: .*)?Definition values:",
+    re.S,
+)
 READ_ONLY = re.compile(r"The option `.*' is read-only, but it's set multiple times\.", re.S)
 CONFLICT = re.compile(r"The option `.*' has conflicting definition values:", re.S)
 UNIQUE = re.compile(

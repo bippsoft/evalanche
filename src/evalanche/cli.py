@@ -8,6 +8,7 @@ the target loads and `--strict` refuses an entry of the coverage list.
 import argparse
 import dataclasses
 import json
+import math
 import os
 import re
 import subprocess
@@ -77,6 +78,16 @@ def percentage(value: str) -> float:
     number = float(value)
     if not 0 <= number <= 100:
         raise argparse.ArgumentTypeError(f"expected a percentage from 0 to 100, got {value}")
+    return number
+
+
+def rate(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        number = math.nan
+    if not 0 <= number <= 1:
+        raise argparse.ArgumentTypeError(f"expected a rate from 0 to 1, got `{value}`")
     return number
 
 
@@ -230,6 +241,23 @@ def parser() -> argparse.ArgumentParser:
         metavar="N",
         help="seed the buffers that examples are drawn from, from os.urandom by default",
     )
+    invalid = fuzz_parser.add_mutually_exclusive_group()
+    invalid.add_argument(
+        "--invalid",
+        action="store_const",
+        const=fuzz.DEFAULT_INVALID_RATE,
+        dest="invalid",
+        help="invalid mode, draw a near miss at each value at rate "
+        f"{fuzz.DEFAULT_INVALID_RATE:g} and report one the target accepts",
+    )
+    invalid.add_argument(
+        "--invalid-rate",
+        type=rate,
+        dest="invalid",
+        metavar="RATE",
+        help="invalid mode at RATE, from 0 to 1",
+    )
+    fuzz_parser.set_defaults(invalid=0.0)
     fuzz_parser.add_argument(
         "--strict",
         action="store_true",
@@ -382,6 +410,7 @@ def run_fuzz(args: argparse.Namespace) -> int:
         deadline=deadline,
         rejection_threshold=args.rejection_threshold,
         seed=args.seed if args.seed is not None else fuzz.new_seed(),
+        invalid=fuzz.invalid_rate(VALID_INPUT, args.invalid),
     )
     fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, table=table)
     try:

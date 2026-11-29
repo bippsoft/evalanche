@@ -5,7 +5,11 @@ the target, the lib, the property, the signature, the expected outcome on
 each evaluator, the user overrides, the isolated `run` command and the plain
 command. The body binds `target`, then the generated modules, and evaluates
 the configuration the way `targets.nix` does, so a reproducer gives the
-same message as the fuzzing run. With a hint set, the header gains a
+same message as the fuzzing run. The reproducer of an `invalid-accepted`
+verdict forces the configuration with `deepSeq` and then throws the text
+that names the accepted near miss, so it exits 1 while the type accepts the
+value and shows the rejection once the type refuses it. With a hint set,
+the header gains a
 `hints` line with the digest and the sources. Definitions stay concrete,
 and a hint reference reaches `target.hints` through the `target` binding or
 imports the canonical path of its `--hints` file.
@@ -120,9 +124,11 @@ def render(
     loaded: targets.LoadedTarget,
     configs: Sequence[Attrs],
     assertions: bool,
+    throw: str | None = None,
 ) -> str:
     """The reproducer text. With `assertions` the configuration is checked
-    with `checkAssertWarn`, as the fuzzing run does."""
+    with `checkAssertWarn`, as the fuzzing run does. With `throw` the
+    checked configuration is forced and the text is thrown after it."""
     options = (
         " ".join(shlex.join(["--option", n, v]) for n, v in header.options)
         if header.options
@@ -156,10 +162,14 @@ def render(
         + "in\n"
     )
     if assertions:
-        body += (
+        checked = (
             "target.lib.asserts.checkAssertWarn result.config.assertions "
-            "(result.config.warnings or [ ]) config\n"
+            "(result.config.warnings or [ ]) config"
         )
     else:
-        body += "config\n"
+        checked = "config"
+    if throw is None:
+        body += checked + "\n"
+    else:
+        body += f"builtins.deepSeq ({checked}) (throw {string(throw)})\n"
     return "\n".join(lines) + "\n" + body

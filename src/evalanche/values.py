@@ -147,6 +147,25 @@ class HintRef:
 
 
 @dataclass(frozen=True)
+class MkMerge:
+    """`lib.mkMerge [ ... ]` over two or more definitions. Invalid mode
+    draws one with values that differ, which a type merged by equality
+    refuses as conflicting definitions (#18)."""
+
+    items: tuple[Value, ...]
+
+
+@dataclass(frozen=True)
+class NearMiss:
+    """A value that invalid mode drew to fail the type of its position, and
+    `type_id` the schema node of that type. It prints as `value`, so the
+    generated text does not show the mark."""
+
+    value: Value
+    type_id: str
+
+
+@dataclass(frozen=True)
 class NixText:
     """Nix text from a `{ nix = "<text>"; }` hint value, printed verbatim.
     It is evaluated inside the generated module, where the module arguments
@@ -168,6 +187,8 @@ Value = (
     | StubDerivation
     | HintRef
     | NixText
+    | MkMerge
+    | NearMiss
 )
 
 
@@ -229,11 +250,15 @@ def _atomic(value: Value) -> bool:
     """Whether `value` prints as a single token or a bracketed form that
     needs no parentheses in a list. Negative numbers, path literals, Nix
     text and `elemAt` hint references print their own parentheses."""
-    return not isinstance(value, Lambda | StubDerivation)
+    if isinstance(value, NearMiss):
+        return _atomic(value.value)
+    return not isinstance(value, Lambda | StubDerivation | MkMerge)
 
 
 def _scalar(value: Value) -> bool:
     match value:
+        case NearMiss(inner, _):
+            return _scalar(inner)
         case Null() | Bool() | Int() | Float() | Str() | PathLiteral():
             return True
         case List(items) | Attrs(items):
@@ -300,6 +325,14 @@ def _print(value: Value, level: int) -> str:
             return _stub(value)
         case HintRef(base, index):
             return hint_ref(base, index)
+        case MkMerge(items):
+            parts = " ".join(
+                _print(v, level + 1) if _atomic(v) else f"({_print(v, level + 1)})"
+                for v in items
+            )
+            return f"lib.mkMerge [ {parts} ]"
+        case NearMiss(inner, _):
+            return _print(inner, level)
         case NixText(text):
             if "\n" in text or "#" in text:
                 return f"(\n{inner}{text}\n{pad})"
@@ -348,6 +381,24 @@ def has_text(value: Value) -> bool:
             return any(has_text(v) for _, v in items)
         case Lambda(body, if_null):
             return has_text(body) or (if_null is not None and has_text(if_null))
+        case MkMerge(items):
+            return any(has_text(v) for v in items)
+        case NearMiss(inner, _):
+            return has_text(inner)
+    return False
+
+
+def has_merge(value: Value) -> bool:
+    """Whether `value` holds a `MkMerge` node, which needs `lib`."""
+    match value:
+        case MkMerge():
+            return True
+        case List(items):
+            return any(has_merge(v) for v in items)
+        case Attrs(items):
+            return any(has_merge(v) for _, v in items)
+        case NearMiss(inner, _):
+            return has_merge(inner)
     return False
 
 
@@ -364,12 +415,18 @@ def module_expression(config: Attrs, index: int, level: int = 0) -> str:
     """A generated module holding `config`, marked with `_file`. The module
     is a function of its module arguments. When a hint value carries Nix
     text, the module names `config`, `lib` and `pkgs` so that the text can
-    read them. Module arguments are passed lazily, so a target without
-    `pkgs` fails only when the text uses it."""
+    read them. A `mkMerge` near miss makes the module name `lib`. Module
+    arguments are passed lazily, so a target without `pkgs` fails only
+    when the text uses it."""
     pad = INDENT * level
     inner = INDENT * (level + 1)
     body = _print(config, level + 1)
-    args = "{ config, lib, pkgs, ... }" if has_text(config) else "{ ... }"
+    if has_text(config):
+        args = "{ config, lib, pkgs, ... }"
+    elif has_merge(config):
+        args = "{ lib, ... }"
+    else:
+        args = "{ ... }"
     return (
         f"{args}:\n{pad}{{\n{inner}_file = {string(generated_file(index))};\n"
         f"{inner}config = {body};\n{pad}}}"
@@ -433,4 +490,6 @@ def to_python(value: Value) -> Any:
             return [to_python(v) for v in items]
         case Attrs(items):
             return {k: to_python(v) for k, v in items}
+        case NearMiss(inner, _):
+            return to_python(inner)
     return value

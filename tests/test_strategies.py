@@ -25,14 +25,17 @@ from evalanche import coverage, harness, outcome
 from evalanche.constraints import INT_MAX, INT_MIN, Paths
 from evalanche.evaluators import CPPNIX, EVALUATORS, pinned_lib
 from evalanche.fixture import FixtureDir
+from evalanche.signature import Placeholders
 from evalanche.strategies import (
     INT_EDGES,
     NAME_EDGES,
     Analysis,
     Bounds,
     Generator,
+    confirm_pattern_misses,
     defined_paths,
     existing_store_path,
+    patterns,
     read_store_dir,
 )
 from evalanche.values import (
@@ -42,6 +45,7 @@ from evalanche.values import (
     Int,
     Lambda,
     List,
+    MkMerge,
     Null,
     PathLiteral,
     Str,
@@ -507,6 +511,93 @@ def test_generated_values_pass_their_types(
             message = error.msg if error else result.stderr
             messages.append(f"{Path(module).read_text()}{ANSI.sub('', message)}")
     assert not messages, f"{len(messages)} of {len(candidates)} failed\n\n" + messages[0]
+
+
+# In invalid mode every near miss is refused under both evaluators.
+
+INVALID_RATE = 0.2
+
+
+def mark_forcer(mark) -> str:
+    """A Nix function that forces the config value holding a near miss,
+    cut at the first list element."""
+    path = []
+    for name in mark.concrete:
+        if name == "*":
+            break
+        path.append(name)
+    return "(c: c." + ".".join(attr_name(n) for n in path) + ")"
+
+
+@pytest.mark.parametrize("name", sorted(FIXTURES))
+@pytest.mark.parametrize("evaluator", EVALUATORS, ids=lambda e: e.name)
+def test_near_misses_are_refused(
+    name, evaluator, schemas, fixture_dir, store_dir, store_paths, tmp_path
+):
+    analysis = Analysis(schemas[name])
+    g = generator(
+        schemas[name],
+        fixture_dir,
+        store_dir,
+        store_paths,
+        invalid=INVALID_RATE,
+        pattern_misses=confirm_pattern_misses(CPPNIX, patterns(analysis)),
+    )
+    placeholders = Placeholders(g.analysis)
+    candidates = []
+    for index, config in enumerate(draw(g.config(), EXAMPLES)):
+        marks = placeholders.marks(config)
+        if not marks:
+            continue
+        for mark in marks:
+            # A conflict is refused by the merge, which `rejects` does not
+            # model, and every other near miss by the check.
+            assert isinstance(mark.value, MkMerge) or g.rejects(mark.type_id, mark.value), mark
+        (module,) = write_modules(tmp_path / str(index), [config])
+        candidates.append((module, [mark_forcer(m) for m in marks]))
+    assert len(candidates) > EXAMPLES // 4
+    accepted = []
+    for start in range(0, len(candidates), BATCH):
+        batch = candidates[start : start + BATCH]
+        driver = tmp_path / f"check-{start}.nix"
+        driver.write_text(check_expression(FIXTURES[name], batch, catch=True))
+        result = run(evaluator, harness.File(driver), as_json=True)
+        sources = [module for module, _ in batch]
+        if outcome.classify(result, generated_sources=sources) is outcome.Outcome.SUCCESS:
+            accepted += [c for c, ok in zip(batch, json.loads(result.stdout), strict=True) if ok]
+        else:
+            # An error that `tryEval` cannot catch aborts the batch, and it
+            # refuses a near miss as well as a caught one does, unless the
+            # candidate evaluates alone.
+            for candidate in batch:
+                single = tmp_path / "single.nix"
+                single.write_text(check_expression(FIXTURES[name], [candidate], catch=False))
+                alone = run(evaluator, harness.File(single), as_json=True)
+                if outcome.classify(alone, generated_sources=[candidate[0]]) is outcome.Outcome.SUCCESS:
+                    accepted.append(candidate)
+    assert not accepted, f"{len(accepted)} of {len(candidates)} accepted\n\n" + Path(
+        accepted[0][0]
+    ).read_text()
+
+
+def test_near_miss_kinds(schemas, fixture_dir, store_dir, store_paths):
+    """The strategies fixture draws each kind of near miss from #17 and #18."""
+    g = generator(
+        schemas["strategies"], fixture_dir, store_dir, store_paths, invalid=INVALID_RATE
+    )
+    placeholders = Placeholders(g.analysis)
+    values = [m.value for c in draw(g.config(), EXAMPLES) for m in placeholders.marks(c)]
+    assert any(isinstance(v, MkMerge) for v in values)
+    assert Null() in values
+    assert any(isinstance(v, Str) for v in values)
+    assert any(isinstance(v, Int) for v in values)
+
+
+def test_invalid_mode_off_draws_no_mark(schemas, fixture_dir, store_dir, store_paths):
+    g = generator(schemas["strategies"], fixture_dir, store_dir, store_paths)
+    placeholders = Placeholders(g.analysis)
+    assert g.plain is g
+    assert not any(placeholders.marks(c) for c in draw(g.config(), 100))
 
 
 def test_name_edges_are_drawn(fixture_dir):

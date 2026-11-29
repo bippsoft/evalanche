@@ -12,6 +12,11 @@ that depend on the class.
   defines, with `<name>` and `*` placeholders.
 - **Cross-check**: a `differential` signature records the CppNix and Lix
   classes beside the components of the signature that found it.
+- **Invalid mode**: a candidate holding a near miss that evaluates without
+  error is the property verdict `invalid-accepted` (#16). It signs with the
+  message `invalid value accepted`, the near miss's option path in
+  placeholder form and its type, as #17 decided. A candidate with several
+  near misses signs with the first in path order.
 
 The id is the first 8 hex digits of sha256 over the scheme version and the
 components, each written `name=value` and joined by NUL bytes. It is a
@@ -29,13 +34,18 @@ from dataclasses import dataclass
 from evalanche import coverage
 from evalanche.harness import Frame, RawResult, strip_ansi
 from evalanche.outcome import Outcome, error_text
-from evalanche.strategies import Analysis, Option
-from evalanche.values import Attrs, List, Value
+from evalanche.constraints import Constraint, NonEmptyList
+from evalanche.strategies import HINTED, Analysis, Option
+from evalanche.values import Attrs, List, NearMiss, Value
 
 SCHEME = 1
 
 VALID_INPUT = "valid-input"
 DIFFERENTIAL = "differential"
+INVALID_ACCEPTED = "invalid-accepted"
+INVALID_MESSAGE = "invalid value accepted"
+# A list element in a module-system location, as `listOf` names it.
+LIST_ENTRY = re.compile(r"\[definition \d+-entry \d+\]")
 
 OPTION_FRAME = re.compile(r"while evaluating the option `(.*)':?$", re.S)
 # Code spans such as an option path in `...' stay as they are.
@@ -239,6 +249,12 @@ class Placeholders:
         self.types.update(shown)
         return sorted(shown)
 
+    def marks(self, config: Attrs) -> tuple[Mark, ...]:
+        """The near misses in `config`, in placeholder path order."""
+        walk = _MarkWalk(self.analysis)
+        walk.options(self.analysis.options, self.analysis.freeform, config, (), ())
+        return tuple(sorted(walk.out, key=lambda m: (m.segments, m.concrete)))
+
     def type_node(self, path: str) -> dict:
         """The type node of a path that `defined` returned."""
         type_id = self.types.get(path)
@@ -278,6 +294,110 @@ class Placeholders:
 
 
 @dataclass(frozen=True)
+class Mark:
+    """A near miss in a generated config. `segments` is its option path in
+    placeholder form, `concrete` the path with the drawn keys and `*` for
+    list elements, and `type_id` the node whose type refuses `value`."""
+
+    segments: tuple[str, ...]
+    concrete: tuple[str, ...]
+    type_id: str
+    value: Value
+
+    @property
+    def path(self) -> str:
+        return coverage.show_path(self.segments)
+
+    def names(self, option: tuple[str, ...]) -> bool:
+        """Whether a rejection of the placeholder path `option` names this
+        position. Both paths are cut at the first list element, since a
+        `listOf` location names the definition and not the index, and one
+        must lead to the other."""
+        a, b = _to_list(self.segments), _to_list(option)
+        return a[: len(b)] == b or b[: len(a)] == a
+
+
+def _to_list(segments: tuple[str, ...]) -> tuple[str, ...]:
+    for i, name in enumerate(segments):
+        if name == "*" or LIST_ENTRY.fullmatch(name):
+            return segments[:i]
+    return segments
+
+
+class _MarkWalk:
+    """Finds the near misses of a config with the schema, the way the
+    module system reaches each value."""
+
+    def __init__(self, analysis: Analysis):
+        self.analysis = analysis
+        self.out: list[Mark] = []
+
+    def options(self, options, freeform, value, shown, concrete) -> None:
+        if not isinstance(value, Attrs):
+            return
+        declared = set()
+        for o in options:
+            declared.add(o.path[0])
+            node: Value | None = value
+            for name in o.path:
+                node = node.get(name) if isinstance(node, Attrs) else None
+            if node is not None:
+                self.value(o.type, node, (*shown, *o.path), (*concrete, *o.path))
+        if freeform is None or self.kind(freeform) not in ("attrsOf", "lazyAttrsOf"):
+            return
+        element = self.analysis.nested(freeform, "elemType")
+        name = self.placeholder(freeform)
+        for key, item in value.items:
+            if key not in declared and key != "_module":
+                self.value(element, item, (*shown, name), (*concrete, key))
+
+    def kind(self, type_id: str):
+        kind = self.analysis.kinds[type_id]
+        return self.analysis.base_kinds[type_id] if kind == HINTED else kind
+
+    def placeholder(self, type_id: str) -> str:
+        payload = self.analysis.node(type_id).get("payload") or {}
+        return f"<{payload.get('placeholder') or 'name'}>"
+
+    def value(self, type_id: str, value: Value, shown: tuple, concrete: tuple) -> None:
+        if isinstance(value, NearMiss):
+            self.out.append(Mark(shown, concrete, value.type_id, value.value))
+            return
+        analysis = self.analysis
+        kind = self.kind(type_id)
+        nested = analysis.node(type_id).get("nested") or {}
+        if isinstance(kind, Constraint) and isinstance(kind.strategy, NonEmptyList):
+            nested = {"elemType": kind.strategy.element}
+            kind = "listOf"
+        match kind, value:
+            case "submodule", Attrs():
+                payload = analysis.node(type_id).get("payload") or {}
+                if payload.get("shorthandOnlyDefinesConfig") is False:
+                    value = value.get("config") or Attrs()
+                self.options(
+                    analysis.sub_options(type_id),
+                    nested.get("freeformType"),
+                    value,
+                    shown,
+                    concrete,
+                )
+            case ("attrsOf" | "lazyAttrsOf"), Attrs(items):
+                name = self.placeholder(type_id)
+                for key, item in items:
+                    self.value(nested["elemType"], item, (*shown, name), (*concrete, key))
+            case "listOf", List(items):
+                for item in items:
+                    self.value(nested["elemType"], item, (*shown, "*"), (*concrete, "*"))
+            case "attrTag", Attrs(items) if len(items) == 1:
+                ((tag, item),) = items
+                for o in analysis.sub_options(type_id):
+                    if o.path == (tag,):
+                        self.value(o.type, item, (*shown, tag), (*concrete, tag))
+            case ("nullOr" | "unique"), _:
+                self.value(nested["elemType"], value, shown, concrete)
+
+
+@dataclass(frozen=True)
 class Signature:
     """The named components of one failure signature."""
 
@@ -288,12 +408,20 @@ class Signature:
     position: str | None = None
     paths: tuple[str, ...] | None = None
     lix_outcome: str | None = None
+    # The refusing type of an `invalid-accepted` verdict.
+    type: str | None = None
 
     def components(self) -> list[tuple[str, str]]:
         out = [("property", self.property), ("outcome", self.outcome)]
         if self.lix_outcome is not None:
             out.append(("lixOutcome", self.lix_outcome))
-        if self.paths is not None:
+        if self.type is not None:
+            out += [
+                ("message", self.message or ""),
+                ("option", self.option or ""),
+                ("type", self.type),
+            ]
+        elif self.paths is not None:
             out.append(("paths", "\n".join(self.paths)))
         else:
             out += [
@@ -314,6 +442,7 @@ class Signature:
             "option": self.option,
             "position": self.position if self.paths is None else None,
             "paths": None if self.paths is None else list(self.paths),
+            "type": self.type,
         }
 
 
@@ -367,4 +496,23 @@ class Signer:
             found.position,
             found.paths,
             lix_outcome=str(lix),
+            type=found.type,
+        )
+
+    def type_text(self, mark: Mark) -> str:
+        """The type of a near miss as the report names it, its
+        `description`, or its `name` when the description is null."""
+        node = self.placeholders.analysis.node(mark.type_id)
+        return node.get("description") or node.get("name") or mark.type_id
+
+    def invalid_key(self, mark: Mark) -> tuple:
+        return (VALID_INPUT, INVALID_ACCEPTED, mark.path, self.type_text(mark))
+
+    def invalid_accepted(self, mark: Mark) -> Signature:
+        return Signature(
+            VALID_INPUT,
+            INVALID_ACCEPTED,
+            message=INVALID_MESSAGE,
+            option=mark.path,
+            type=self.type_text(mark),
         )

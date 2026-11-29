@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from evalanche import __version__, coverage, harness, hints, reproducer, targets
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
-from evalanche.signature import DIFFERENTIAL, SCHEME, Signer, has_message
+from evalanche.signature import DIFFERENTIAL, INVALID_MESSAGE, SCHEME, Signer, has_message
 from evalanche.values import INDENT, to_nix
 
 FORMAT = 1
@@ -117,6 +117,8 @@ def raw_message(evaluated: Evaluated | None) -> str | None:
 
 
 def expected(context: Context, failure: Failure) -> str:
+    if failure.mark is not None:
+        return accepted(context, failure)
     cpp = f"{failure.cppnix.outcome} on {context.evaluator('cppnix')}"
     lix = failure.lix
     if lix is None:
@@ -129,9 +131,36 @@ def expected(context: Context, failure: Failure) -> str:
     return f"{cpp}, and on {context.evaluator('lix')} as `{raw_message(lix)}`"
 
 
+def accepted(context: Context, failure: Failure) -> str:
+    """The expected line of an `invalid-accepted` reproducer, which throws
+    once the configuration evaluates."""
+    cpp = context.evaluator("cppnix")
+    lix = failure.lix
+    if lix is None:
+        return f"accepted on {cpp}, Lix not run, then the reproducer throws"
+    if lix.outcome is failure.cppnix.outcome:
+        return f"accepted on {cpp} and {context.evaluator('lix')}, then the reproducer throws"
+    return f"accepted on {cpp}, {lix.outcome} on {context.evaluator('lix')}"
+
+
+def near_miss(failure: Failure) -> str:
+    """The accepted near miss as one line of Nix."""
+    return reproducer.one_line(to_nix(failure.mark.value))
+
+
+def accepted_throw(failure: Failure) -> str:
+    """The text an `invalid-accepted` reproducer throws, which names the
+    path, the value and the type."""
+    mark = failure.mark
+    path = coverage.show_path(mark.concrete)
+    return f"{INVALID_MESSAGE}: {path} = {near_miss(failure)} passed `{failure.signature.type}'"
+
+
 def summary(failure: Failure) -> str:
     signature = failure.signature
-    if signature.paths is not None:
+    if signature.type is not None:
+        text = f"{signature.message} at {signature.option}"
+    elif signature.paths is not None:
         text = ", ".join(signature.paths) or "no options defined"
     else:
         text = signature.message or "no message"
@@ -150,7 +179,10 @@ def reproducer_text(context: Context, failure: Failure) -> str:
         options=context.options,
         hints=hints_line(context),
     )
-    return reproducer.render(header, context.loaded, [failure.config], context.assertions)
+    throw = accepted_throw(failure) if failure.mark is not None else None
+    return reproducer.render(
+        header, context.loaded, [failure.config], context.assertions, throw=throw
+    )
 
 
 def hints_line(context: Context) -> str | None:
@@ -231,6 +263,8 @@ def human(context: Context) -> str:
         f"stopped by {context.stopped()}",
         f"seed        {run.seed}",
     ]
+    if run.invalid.rate:
+        lines.append(f"invalid     {invalid_line(run)}")
     lines += hint_lines(context)
     lines.append("")
     entries = context.coverage
@@ -269,6 +303,15 @@ def human(context: Context) -> str:
     return "\n".join(lines) + "\n"
 
 
+def invalid_line(run: RunResult) -> str:
+    counts = run.invalid
+    noun = "candidate" if counts.candidates == 1 else "candidates"
+    return (
+        f"rate {counts.rate:g}, {counts.candidates} {noun} with a near miss, "
+        f"{counts.refused} refused at one"
+    )
+
+
 def block(context: Context, number: int, failure: Failure, split: dict) -> list[str]:
     signature = failure.signature
     signer = context.signer
@@ -280,7 +323,10 @@ def block(context: Context, number: int, failure: Failure, split: dict) -> list[
         lines.append(f"{BLOCK}{signature.message}")
     if signature.option is not None:
         lines.append(f"{BLOCK}option    {signature.option}")
-    if signature.paths is not None:
+    if signature.type is not None:
+        lines.append(f"{BLOCK}type      {signature.type}")
+        lines.append(f"{BLOCK}value     {near_miss(failure)}")
+    elif signature.paths is not None:
         lines.append(f"{BLOCK}paths     {', '.join(signature.paths) or 'none'}")
     else:
         position = signer.position(cpp.result)
@@ -358,6 +404,12 @@ def to_json(context: Context) -> dict:
                 "examples": failure.examples,
                 "shrunk": failure.shrunk,
                 "definitions": [to_nix(failure.config)],
+                "nearMiss": None
+                if failure.mark is None
+                else {
+                    "path": coverage.show_path(failure.mark.concrete),
+                    "value": to_nix(failure.mark.value),
+                },
                 "observed": None,
                 "reproducer": {"file": None, "text": text},
             }
@@ -388,6 +440,7 @@ def to_json(context: Context) -> dict:
             "seconds": round(run.seconds, 1),
             "stopped": run.stopped,
             "seed": run.seed,
+            "invalid": run.invalid.to_json(),
         },
         "coverage": [entry.to_json() for entry in context.coverage],
         "hints": hints_json(context),

@@ -101,8 +101,15 @@ node at the path.
 A replacing field owns its node and everything below it, so a type with a
 replacing type hint gets a value even when the generator does not know it.
 `HintTable.order_independent` exposes the flag for the `merge` property in
-#42. Invalid mode is not built, so the `range` near misses `lo-1` and `hi+1`
-are not drawn yet.
+#42.
+
+In invalid mode a `range` hint draws `lo-1` and `hi+1` as its near misses,
+or the next float outside each bound for a float range, as the built-in
+table does. A `range` therefore states bounds the type enforces. A range
+narrower than the type, such as `[ 1 10 ]` on a plain `int`, gives
+`invalid value accepted` for `0` and `11`. A node that a `value`, `oneOf`,
+`define = "never"` or `python` hint owns draws no near miss of its own, and
+a node with only adding fields draws the near misses of its type.
 
 ## Load checks
 
@@ -141,7 +148,13 @@ tree at its node.
 - `ctx.derived`: the strategy the node would get without the hint.
 - `ctx.path`, `ctx.type` and `ctx.type_id`: the node's path, its schema node
   and its id. The last two are None at an attrset of options.
-- `ctx.invalid`: always None until invalid mode is built.
+- `ctx.invalid`: None outside invalid mode. In invalid mode it draws the
+  near misses of the node's type, marked so that the run expects their
+  rejection, or nothing when the type has none. At an attrset of options it
+  draws an attrset that defines one of the options at a near miss. The
+  function decides how often to draw from it. `ctx.derived` and
+  `ctx.child(name)` draw no near miss in either mode, so the hint owns every
+  near miss below its node.
 - `lit`, `attrs` and `UNDEFINED` from `evalanche.hint_api` wrap plain data,
   build an attrset, and leave an option undefined.
 

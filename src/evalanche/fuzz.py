@@ -28,6 +28,13 @@ With a hint set, the generator reads the resolved `HintTable`, and an error
 that an `expect` entry matches is `expected-error`. Each entry counts its
 matches alone, and one above the rejection threshold gets a
 `high-rejection` coverage entry.
+
+In invalid mode (#17) the generator draws near misses at `Settings.invalid`.
+A rejection stays `rejected`, and one that names a near miss is counted as
+an expected refusal and left out of the rejection rates. A candidate with a
+near miss whose class is `success` is the verdict `invalid-accepted`, which
+signs and shrinks like a bug candidate. Only `valid-input` draws near
+misses, so `invalid_rate` gives 0 for every other property (#18).
 """
 
 from __future__ import annotations
@@ -63,6 +70,7 @@ from evalanche.outcome import (
 )
 from evalanche.signature import (
     VALID_INPUT,
+    Mark,
     Placeholders,
     Roots,
     Signature,
@@ -72,7 +80,9 @@ from evalanche.signature import (
 from evalanche.strategies import (
     Analysis,
     Generator,
+    confirm_pattern_misses,
     existing_store_path,
+    patterns,
     read_store_dir,
 )
 from evalanche.values import Attrs, Value, module_text, to_nix, write_modules
@@ -98,6 +108,15 @@ PROGRESS_SECONDS = 10.0
 REFUSED = (Outcome.REJECTED, Outcome.EXPECTED_ERROR)
 CHECK_INPUTS = (["assertions"], ["warnings"])
 REFUSAL_OPTION = (TYPE_CHECK, READ_ONLY, CONFLICT, UNIQUE)
+
+# The rate of `--invalid` given without a value.
+DEFAULT_INVALID_RATE = 0.05
+
+
+def invalid_rate(property_name: str, rate: float) -> float:
+    """The invalid-mode rate a property draws with. Only `valid-input`
+    draws near misses, and the `merge` loop always draws at 0 (#18)."""
+    return rate if property_name == VALID_INPUT else 0.0
 
 
 def new_seed() -> int:
@@ -147,6 +166,8 @@ class Settings:
     deadline: float | None = None
     rejection_threshold: float = DEFAULT_REJECTION_THRESHOLD
     seed: int | None = None
+    # The invalid-mode rate, 0 outside invalid mode.
+    invalid: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -154,6 +175,7 @@ class Candidate:
     config: Attrs
     text: str
     path: str
+    marks: tuple[Mark, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -173,10 +195,25 @@ class Failure:
     cppnix: Evaluated
     lix: Evaluated | None
     shrunk: bool
+    # The accepted near miss of an `invalid-accepted` verdict.
+    mark: Mark | None = None
 
     @property
     def id(self) -> str:
         return self.signature.id
+
+
+@dataclass
+class InvalidCounts:
+    """Invalid mode in one run: the rate, the candidates that held a near
+    miss, and the rejections that named one."""
+
+    rate: float
+    candidates: int = 0
+    refused: int = 0
+
+    def to_json(self) -> dict:
+        return {"rate": self.rate, "candidates": self.candidates, "refused": self.refused}
 
 
 @dataclass
@@ -188,6 +225,7 @@ class RunResult:
     high_rejection: list[coverage.Entry]
     seed: int
     unused_expect: list[hints.Expect] = field(default_factory=list)
+    invalid: InvalidCounts = field(default_factory=lambda: InvalidCounts(0.0))
 
 
 @dataclass
@@ -254,6 +292,11 @@ class Fuzzer:
         self.fixture = FixtureDir.create(self.workdir)
         self.store_dir = read_store_dir(self.cppnix)
         store_path = existing_store_path(self.store_dir, pinned_lib())
+        # Nix decides which strings a `strMatching` pattern refuses, once
+        # per distinct pattern, since POSIX and Python `re` differ.
+        pattern_misses = (
+            confirm_pattern_misses(self.cppnix, patterns(self.analysis)) if run.invalid else None
+        )
         self.generator = Generator(
             schema,
             self.fixture,
@@ -261,6 +304,8 @@ class Fuzzer:
             existing_store_paths=() if store_path is None else (store_path,),
             analysis=self.analysis if table is None else None,
             hints=table,
+            invalid=run.invalid,
+            pattern_misses=pattern_misses,
         )
         self.signer = Signer(
             Roots(loaded.root, loaded.lib_root),
@@ -283,6 +328,7 @@ class Fuzzer:
         self.path_rates: dict[str, _Rates] = {}
         self.assertion_rates: dict[str, _Rates] = {}
         self.reached_assertions = 0
+        self.invalid = InvalidCounts(run.invalid)
         self.signatures = _Signatures()
         self.mode = "draw"
         self.drawn: list[Attrs] = []
@@ -300,8 +346,25 @@ class Fuzzer:
             return known
         directory = self.workdir / "candidates" / str(len(self.candidates))
         (path,) = write_modules(directory, [config])
-        known = self.candidates[text] = Candidate(config, text, path)
+        marks = self.placeholders.marks(config) if self.run.invalid else ()
+        known = self.candidates[text] = Candidate(config, text, path, marks)
         return known
+
+    def finding(self, candidate: Candidate, evaluated: Evaluated) -> tuple | None:
+        """The shrink key of a bug candidate or an `invalid-accepted`
+        verdict, or None for an expected outcome."""
+        outcome = evaluated.outcome
+        if outcome.kind is Kind.BUG_CANDIDATE:
+            return self.signer.shrink_key(outcome, evaluated.result)
+        if outcome is Outcome.SUCCESS and candidate.marks:
+            return self.signer.invalid_key(candidate.marks[0])
+        return None
+
+    def sign(self, candidate: Candidate, evaluated: Evaluated) -> tuple[Signature, Mark | None]:
+        if evaluated.outcome is Outcome.SUCCESS and candidate.marks:
+            mark = candidate.marks[0]
+            return self.signer.invalid_accepted(mark), mark
+        return self.signer.sign(evaluated.outcome, evaluated.result, candidate.config), None
 
     def evaluation(self, evaluator: Evaluator, candidate: Candidate, timeout: float):
         expression = targets.evaluation_expression(self.loaded.locked, (candidate.path,))
@@ -388,9 +451,9 @@ class Fuzzer:
             self.internal = (candidate, evaluated)
             self.halted = True
             return
-        if evaluated.outcome.kind is not Kind.BUG_CANDIDATE:
+        key = self.finding(candidate, evaluated)
+        if key is None:
             return
-        key = self.signer.shrink_key(evaluated.outcome, evaluated.result)
         if self.mode == "shrink":
             self.shrunk[key] = candidate
         _fail(self.signatures.cls(key), key)
@@ -441,16 +504,26 @@ class Fuzzer:
                 if evaluated.outcome is Outcome.INTERNAL_ERROR:
                     self.internal = (candidate, evaluated)
                     raise InternalError()
-                if evaluated.outcome.kind is Kind.BUG_CANDIDATE:
-                    self.found(buffer, candidate, evaluated, test)
+                key = self.finding(candidate, evaluated)
+                if key is not None:
+                    self.found(buffer, candidate, evaluated, test, key)
             self.report_progress()
 
-    def found(self, buffer: bytes, candidate: Candidate, evaluated: Evaluated, test) -> None:
-        key = self.signer.shrink_key(evaluated.outcome, evaluated.result)
+    def found(
+        self, buffer: bytes, candidate: Candidate, evaluated: Evaluated, test, key: tuple
+    ) -> None:
         if key not in self.counts:
             self.order.append(key)
-            message = self.signer.message(evaluated.result) or "no message"
-            self.progress(f"fuzz: new signature, {evaluated.outcome}: {message.splitlines()[0]}")
+            if evaluated.outcome is Outcome.SUCCESS:
+                verdict = self.signer.invalid_accepted(candidate.marks[0])
+                self.progress(
+                    f"fuzz: new signature, {verdict.outcome}: {verdict.message} at {verdict.option}"
+                )
+            else:
+                message = self.signer.message(evaluated.result) or "no message"
+                self.progress(
+                    f"fuzz: new signature, {evaluated.outcome}: {message.splitlines()[0]}"
+                )
         self.counts[key] += 1
         smallest = self.smallest.get(key)
         if smallest is None or len(candidate.text) < len(smallest.text):
@@ -469,7 +542,18 @@ class Fuzzer:
         defined = self.placeholders.defined(candidate.config)
         concrete = _refused_option(evaluated.result) if outcome in REFUSED else None
         refused = self.placeholders.option(concrete)
+        marked = {m.path for m in candidate.marks}
+        if candidate.marks:
+            self.invalid.candidates += 1
+            segments = self.placeholders.path(parse_option(concrete)) if concrete else None
+            if segments is not None and any(m.names(segments) for m in candidate.marks):
+                # The expected outcome of a near miss, which says nothing
+                # about the rejection rate of the valid strategy.
+                self.invalid.refused += 1
+                refused = None
         for path in defined:
+            if path in marked:
+                continue
             rate = self.path_rates.setdefault(path, _Rates())
             rate.reached += 1
             if path == refused:
@@ -518,7 +602,7 @@ class Fuzzer:
             if candidate is None:
                 continue
             cppnix = self.cache[candidate.text]
-            signature = self.signer.sign(cppnix.outcome, cppnix.result, candidate.config)
+            signature, mark = self.sign(candidate, cppnix)
             lix = self.evaluate_one(self.lix, candidate)
             failure = Failure(
                 signature=signature,
@@ -528,6 +612,7 @@ class Fuzzer:
                 cppnix=cppnix,
                 lix=lix,
                 shrunk=key in self.shrunk,
+                mark=mark,
             )
             out.append(failure)
             if lix is not None and lix.outcome is not cppnix.outcome:
@@ -540,6 +625,7 @@ class Fuzzer:
                         cppnix=cppnix,
                         lix=lix,
                         shrunk=failure.shrunk,
+                        mark=mark,
                     )
                 )
         # Two shrink keys can give one signature, so the first one stays.
@@ -644,6 +730,7 @@ class Fuzzer:
             high_rejection=self.high_rejection(),
             seed=seed,
             unused_expect=self.expect.unused(),
+            invalid=self.invalid,
         )
 
     def unchecked(self) -> list[Failure]:
@@ -653,15 +740,17 @@ class Fuzzer:
         for key in self.order:
             candidate = self.smallest[key]
             cppnix = self.cache[candidate.text]
+            signature, mark = self.sign(candidate, cppnix)
             out.append(
                 Failure(
-                    signature=self.signer.sign(cppnix.outcome, cppnix.result, candidate.config),
+                    signature=signature,
                     found_by=None,
                     examples=self.counts[key],
                     config=candidate.config,
                     cppnix=cppnix,
                     lix=None,
                     shrunk=False,
+                    mark=mark,
                 )
             )
         return out

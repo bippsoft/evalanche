@@ -121,6 +121,7 @@ def test_planted_bug_json():
         "option": "greeter.banner",
         "position": "planted.nix:20",
         "paths": None,
+        "type": None,
     }
     assert failure["foundBy"] is None
     assert failure["evaluators"]["lix"]["message"] == "list index 0 is out of bounds"

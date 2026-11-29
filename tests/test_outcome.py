@@ -28,6 +28,8 @@ OPTIONS_MODULE = """{ lib, ... }: {
     count = lib.mkOption { type = lib.types.uniq lib.types.int; };
     fixed = lib.mkOption { type = lib.types.int; readOnly = true; };
     missing = lib.mkOption { type = lib.types.int; };
+    tags = lib.mkOption { type = lib.types.listOf lib.types.int; };
+    either = lib.mkOption { type = lib.types.either lib.types.int lib.types.str; };
   };
 }
 """
@@ -182,6 +184,20 @@ class OutcomeCases:
     def test_rejected_type_check(self):
         result = self.modules(generated(1, "port = -1;"), attr="port")
         self.assertClass(result, Outcome.REJECTED)
+
+    def test_rejected_type_check_with_a_v2_merge(self):
+        # `listOf` and `either` check through `merge.v2`, which words the
+        # rejection with `TypeError: ` before the definitions.
+        for definition, attr in (('tags = "a";', "tags"), ("either = null;", "either")):
+            result = self.modules(generated(1, definition), attr=attr)
+            self.assertIn("TypeError: ", error_text(result))
+            self.assertClass(result, Outcome.REJECTED)
+
+    def test_v2_type_check_on_a_target_definition_is_an_eval_error(self):
+        target = self.tmp / "tags.nix"
+        target.write_text('{ tags = "a"; }\n')
+        result = self.modules(str(target), attr="tags")
+        self.assertClass(result, Outcome.EVAL_ERROR)
 
     def test_type_check_on_a_target_definition_is_an_eval_error(self):
         # The target derives `derived` from a generated value, so the
