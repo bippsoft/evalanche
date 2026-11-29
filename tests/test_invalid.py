@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import subprocess
 import warnings
 from pathlib import Path
@@ -26,6 +25,8 @@ from evalanche.fixture import FixtureDir
 from evalanche.signature import VALID_INPUT, Placeholders
 from evalanche.strategies import Generator, confirm_pattern_misses
 from evalanche.values import Attrs, Bool, Int, NearMiss, Null
+
+import reproduce
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 TARGETS = FIXTURES / "invalid" / "targets.nix"
@@ -62,12 +63,9 @@ def draw(strategy, n: int) -> list:
 
 
 def run_reproducer(text: str, path: Path, evaluator) -> subprocess.CompletedProcess:
-    path.write_text(text)
-    line = next(l for l in text.splitlines() if l.startswith("# run"))
-    words = shlex.split(line.removeprefix("# run"))
-    binary = str(evaluator.bin_dir() / "nix-instantiate")
-    words = [binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w for w in words]
-    return subprocess.run(words, capture_output=True, text=True, check=False)
+    """Run a reproducer with the command on its `run` line, as a user would
+    paste it."""
+    return reproduce.run(text, path, evaluator)
 
 
 # The flag.

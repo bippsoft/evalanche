@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import shutil
 import signal
 import subprocess
@@ -41,6 +40,8 @@ from pathlib import Path
 
 from evalanche.evaluators import EVALUATORS, pinned_lib
 from evalanche.signature import Signature
+
+import reproduce
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fuzz"
 
@@ -320,15 +321,10 @@ def reproducer_codes(text: str, report: dict, tmp_path: Path) -> dict[str, int |
     output-limit reproducer prints hundreds of megabytes."""
     path = tmp_path / "repro.nix"
     path.write_text(text)
-    line = next(l for l in text.splitlines() if l.startswith("# run"))
     timeout = report["limits"]["timeout"]
     codes: dict[str, int | str] = {}
     for evaluator in EVALUATORS:
-        binary = str(evaluator.bin_dir() / "nix-instantiate")
-        words = [
-            binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w
-            for w in shlex.split(line.removeprefix("# run"))
-        ]
+        words = reproduce.command(text, path, evaluator)
         log = tmp_path / f"repro-{evaluator.name}.log"
         with log.open("wb") as stderr:
             try:

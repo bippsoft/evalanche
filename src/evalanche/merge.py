@@ -1391,7 +1391,7 @@ class MergeFuzzer(Fuzzer):
             evaluator,
             harness.Expression(expression),
             limits=harness.Limits(timeout=timeout, heap=self.run.limits.heap),
-            store=self.loaded.store_option(),
+            store=self.stores.store(evaluator),
             options=self.run.options,
             json=True,
         )

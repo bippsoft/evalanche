@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from evalanche import harness, oneshot
 from evalanche.evaluators import Evaluator, pinned_lib
 from evalanche.outcome import Outcome, classify
+from evalanche.stores import PrivateStores
 
 TARGETS_NIX = Path(__file__).resolve().parent / "targets.nix"
 ERROR_MARKER = "evalanche target error: "
@@ -123,6 +124,11 @@ class LoadedTarget:
     known. `lib_root_source` is `detected` when loading read it from the
     position of `lib.modules.evalModules`, `declared` when the target sets
     `libRoot`, and None with no lib root.
+
+    `seed` holds the store paths that `stores.PrivateStores.seed` copies
+    into each private store. For a flake target they are the store copy of
+    the flake and every locked input that the caller's store holds after
+    loading. Other targets have none.
     """
 
     target: Target
@@ -135,6 +141,7 @@ class LoadedTarget:
     root: str
     lib_root: str | None
     lib_root_source: str | None
+    seed: tuple[str, ...] = ()
 
     @property
     def name(self) -> str:
@@ -150,6 +157,7 @@ class LoadedTarget:
         return "flake"
 
     def store_option(self) -> harness.ReadOnlyStore:
+        """The caller's store, for `schema`, hint reading and loading."""
         return harness.ReadOnlyStore(self.store)
 
 
@@ -340,6 +348,38 @@ def flake_command(evaluator: Evaluator, *args: str) -> dict:
     return json.loads(result.stdout)
 
 
+def seed_paths(evaluator: Evaluator, ref: str) -> tuple[str, ...]:
+    """The store paths of the flake at the locked `ref` and of its inputs
+    that the caller's store holds.
+
+    `nix flake archive --dry-run` names the store path of every input in
+    the lock without fetching it. An input that loading did not read is
+    left out, so the evaluation fetches it under configuration isolation
+    as before. A relative `path:` input of an unlocked flake has no path
+    of its own and lies inside the flake source.
+    """
+    archive = flake_command(evaluator, "archive", "--dry-run", "--no-write-lock-file", ref)
+    paths: list[str] = []
+    pending = [archive]
+    while pending:
+        node = pending.pop()
+        if node.get("path"):
+            paths.append(node["path"])
+        pending += reversed(list((node.get("inputs") or {}).values()))
+    paths = list(dict.fromkeys(paths))
+    result = subprocess.run(
+        [str(evaluator.bin_dir() / "nix-store"), "--check-validity", "--print-invalid", *paths],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, NO_COLOR="1"),
+        check=False,
+    )
+    if result.returncode != 0:
+        raise TargetError(f"cannot check the flake inputs\n{result.stderr.strip()}")
+    invalid = set(result.stdout.split())
+    return tuple(path for path in paths if path not in invalid)
+
+
 def lock_remote_flake(evaluator: Evaluator, ref: str) -> str:
     """Lock a remote flake ref and copy its source into the store.
 
@@ -423,10 +463,12 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         source = loaded["source"]
         locked: Target = target.at(locked_flake_ref(source))
         root = os.path.join(source["root"], source["dir"]) if source["dir"] else source["root"]
+        seed = seed_paths(evaluator, locked.ref)
     else:
         info = evaluate_json(evaluator, expression, target.flakes)
         locked = target
         root = target_root(target)
+        seed = ()
     lib_root = info["libRoot"]
     return LoadedTarget(
         target=original,
@@ -439,6 +481,7 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         root=harness.real_path(root),
         lib_root=None if lib_root is None else harness.real_path(lib_root),
         lib_root_source=info["libRootSource"],
+        seed=seed,
     )
 
 
@@ -510,9 +553,11 @@ class Baseline:
 def baseline(
     evaluators: tuple[Evaluator, ...],
     loaded: LoadedTarget,
+    stores: PrivateStores,
     options: tuple[tuple[str, str], ...] = (),
 ) -> Baseline:
-    """Evaluate `loaded` with no generated definitions under each evaluator.
+    """Evaluate `loaded` with no generated definitions under each evaluator,
+    each in its own private store.
 
     Any class other than `success` is a target error, which includes a
     failed assertion when the target declares `options.assertions`.
@@ -525,7 +570,7 @@ def baseline(
                 evaluator,
                 expression,
                 limits=BASELINE_LIMITS,
-                store=loaded.store_option(),
+                store=stores.store(evaluator),
                 options=options,
             )
         )

@@ -372,6 +372,47 @@ def test_paths_follow_the_store_dir(fixture_dir):
     assert not Paths(None, True).accepts(next(iter(seen)).value)
 
 
+def path_values(value: Value) -> list[Value]:
+    """Every path literal and string leaf in `value`."""
+    if isinstance(value, (PathLiteral, Str)):
+        return [value]
+    if isinstance(value, Attrs):
+        return [v for _, child in value.items for v in path_values(child)]
+    if isinstance(value, List):
+        return [v for child in value.items for v in path_values(child)]
+    return []
+
+
+def test_path_literals_are_copyable(fixture_dir):
+    """Path literals name only `file`, `dir` and `dir/file`, at a `path`
+    option and inside `anything`, while `missing` and `with space` are
+    drawn as strings. No fixture store path is drawn."""
+    node = {"functor": None, "nested": {}, "probes": {}, "payload": {}}
+    schema = {
+        "options": [
+            {"path": ["p"], "type": "path-x", "hasDefault": False},
+            {"path": ["a"], "type": "anything-x", "hasDefault": False},
+        ],
+        "types": {
+            "path-x": dict(
+                node,
+                name="path",
+                functor="path",
+                description="path",
+                payload={"absolute": None, "inStore": None},
+            ),
+            "anything-x": dict(node, name="anything", functor="anything", description="anything"),
+        },
+    }
+    g = Generator(schema, fixture_dir, store_dir="/nix/store")
+    values = [v for c in draw(g.config(), 300) for v in path_values(c)]
+    literals = {v.path for v in values if isinstance(v, PathLiteral)}
+    strings = {v.value for v in values if isinstance(v, Str)}
+    assert literals == set(fixture_dir.copyable)
+    assert {fixture_dir.missing, str(fixture_dir.root / "with space")} <= strings
+    assert not any(s.startswith("/nix/store/") and s.endswith(("-file", "-dir")) for s in strings)
+
+
 def depth_of_children(value: Value) -> int:
     children = value.get("children") if isinstance(value, Attrs) else None
     if not isinstance(children, List) or not children.items:

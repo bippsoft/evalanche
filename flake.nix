@@ -237,6 +237,7 @@
                   fileset = lib.fileset.unions [
                     ./tests/test_fuzz.py
                     ./tests/test_merge.py
+                    ./tests/reproduce.py
                     ./tests/catalogue.py
                     ./tests/test_catalogue.py
                     ./tests/fixtures/fuzz
@@ -282,6 +283,7 @@
                   fileset = lib.fileset.unions [
                     ./tests/test_hints.py
                     ./tests/fixtures/hints
+                    ./tests/reproduce.py
                   ];
                 };
                 env = evaluatorEnv pkgs;
@@ -319,6 +321,7 @@
                   fileset = lib.fileset.unions [
                     ./tests/test_invalid.py
                     ./tests/fixtures/invalid
+                    ./tests/reproduce.py
                   ];
                 };
                 env = evaluatorEnv pkgs;

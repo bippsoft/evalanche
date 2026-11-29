@@ -22,8 +22,9 @@ modules.
 
 A run has four stages.
 
-1. The target loads, and the baseline evaluates it with no generated
-   definitions under both evaluators, with 60 s and no heap cap. Any class
+1. The target loads, the private stores are seeded, and the baseline
+   evaluates the target with no generated definitions under both evaluators,
+   with 60 s and no heap cap. Any class
    other than `success` is a target error with exit 2. When the target
    declares `options.assertions`, the evaluation checks them with
    `lib.asserts.checkAssertWarn`, so a failed assertion also fails the
@@ -37,6 +38,42 @@ A run has four stages.
 Without either flag a run stops after 1000 examples. `--time-budget` is wall
 clock from the end of the baseline, so the schema export, generation,
 shrinking and the Lix cross-check all count toward it.
+
+## Private stores
+
+Generated definitions copy fixture paths into the store, and reading a copy
+back fails in a read-only store that does not already hold it. `fuzz`
+therefore evaluates in private stores, following #24. The run workdir holds
+one store root for each evaluator, and the baseline, the fuzz loop, the
+shrink pass and the Lix cross-check all evaluate with
+`--read-write-mode --store local?root=DIR` in the store of their evaluator.
+CppNix and Lix never share a store database. The workdir and the stores are
+removed when the command ends. `schema`, hint reading and target loading
+keep the caller's store.
+
+A private store reads the host `/nix/store` as a filesystem, so the pinned
+lib imports. It does not hold the sources that loading fetched. Before the
+baseline, loading's store paths are copied into each private store with
+`nix copy --no-check-sigs` under the caller configuration, both at once. For
+a flake target they are the store copy of the flake and every locked input
+that `nix flake archive --dry-run` names and the caller's store holds. An
+input that loading did not read stays out, so the evaluation fetches it
+under configuration isolation and fails as before when it needs credentials.
+Path shorthand and target files seed nothing. When the schema has a
+`package` option, the generator can draw the pinned lib store path, which
+`builtins.storePath` would otherwise copy into an empty store during an
+evaluation and run past the timeout. Each loop then seeds that path as
+well, once per invocation, before its first evaluation. The progress line
+`store seed:` gives the number of paths and the time each copy took.
+Copying the nixpkgs source takes about 12 s on aarch64-darwin for each
+evaluator, and the baseline after it takes 40 ms.
+
+Both evaluators name the paths of a private store under the store directory
+of `NIX_STORE_DIR`, or `/nix/store`, and write them under `DIR/nix/store`.
+Lix 2.95.4 reports positions in files it read from the store at that
+location, and CppNix 2.36.0 under the store directory. The harness rewrites
+the first form to the second in the error line, its trace and the plain
+stderr, so that positions in a flake source match on both.
 
 ## Loop
 
@@ -243,7 +280,13 @@ A reproducer binds `target`, binds the generated modules with their `_file`
 names, and evaluates the configuration without `_module`, with
 `checkAssertWarn` when the target declares assertions. The `run` line is the
 isolated command from #39 with the nine fixed settings and the user
-overrides, and the `plain` line reads the host configuration.
+overrides, and the `plain` line reads the host configuration. The `run`
+line evaluates in a new private store,
+`--read-write-mode --store "local?root=$(realpath "$(mktemp -d)")"`, so a
+generated path reads back as it did in the run. Nix refuses a store root
+below a symlink, and `mktemp -d` gives one under `/var` on macOS, hence the
+`realpath`. The `store` header line notes that the empty store downloads
+the pinned lib and any flake inputs once.
 
 The `run` line sets `GC_MAXIMUM_HEAP_SIZE` to the heap cap the run used, and
 leaves it out when the run had no cap. The `limits` header line records the
@@ -253,9 +296,9 @@ names the one that applies, such as `timeout after 10 s` or `output-limit at
 256 MiB`. The `plain` line carries no limit.
 
 - **Path shorthand**: the module paths, with the pinned lib fetched by
-  `builtins.fetchTarball` from the pinned rev and its NAR hash. When the
-  store already holds that source, as it does on a host that has run
-  evalanche, nothing is downloaded.
+  `builtins.fetchTarball` from the pinned rev and its NAR hash. The `plain`
+  line downloads nothing when the host store already holds that source, and
+  the `run` line downloads it into its new store.
 - **Target file**: `(import /abs/targets.nix).<name>`, with the pinned lib
   as fallback when the target sets no `lib`.
 - **Flake target**: `(builtins.getFlake "<ref>").evalancheTargets.<name>`. A
@@ -272,8 +315,8 @@ without writing it to the store, so loading runs `nix flake prefetch` on the
 locked ref. Evaluations still read the `path:` ref of the store copy.
 
 Loading also reads the `store` setting of the caller configuration with the
-pinned CppNix client, and every evaluation gets it as `--store` unless it is
-`auto`. CppNix 2.36.0 prints `local?root=X` back as `local://?root=X` and a
+pinned CppNix client, and the schema export and hint reading get it as
+`--store` unless it is `auto`. CppNix 2.36.0 prints `local?root=X` back as `local://?root=X` and a
 bare path as `local:///path`, and Lix 2.95.4 opens neither, so loading turns
 both back into the forms that it opens.
 
@@ -281,8 +324,10 @@ both back into the forms that it opens.
 
 `checks.<system>.fuzz` runs `tests/test_fuzz.py`, `tests/test_merge.py` and
 `tests/test_catalogue.py` with a private store. The pinned nixpkgs source is added to that store under
-the name `source`, which is the path `fetchTarball` looks for, so the
-reproducers run offline in the sandbox.
+the name `source`, which is the path `fetchTarball` looks for.
+`tests/reproduce.py` runs each `run` line under `/bin/sh` as pasted, except
+that the new store is one store for each evaluator, seeded once per session
+from that source, so the reproducers run offline in the sandbox.
 
 `tests/test_fuzz.py` covers the report around the signatures: the reproducer
 header, `--option`, the same seed giving the same signatures, a clean run

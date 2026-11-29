@@ -178,9 +178,6 @@ NONEXISTENT_HASH = NIX_BASE32[:32]
 
 TEXT_MAX = 64
 
-# The characters a store path name may hold.
-STORE_NAME = re.compile(r"[A-Za-z0-9+\-_?=][A-Za-z0-9+\-._?=]*")
-
 # Values of the wrong kind that invalid mode offers every slot. A slot keeps
 # those its type refuses, which gives a wrong scalar kind and `null` without
 # `nullOr`.
@@ -1065,16 +1062,11 @@ class Generator:
         rule = dataclasses.replace(rule, store_dir=self.store_dir)
         candidates: list[Value] = []
         if rule.in_store is not True:
-            literals = list(self.fixture.existing)
-            if rule.excluded:
-                # `passwdEntry` coerces a path literal to a string, which
-                # copies it into the store. Both evaluators abort without a
-                # catchable error when the path is missing or its name is
-                # not a valid store path name, such as one with a space.
-                literals = [p for p in literals if STORE_NAME.fullmatch(os.path.basename(p))]
-            else:
-                literals.append(self.fixture.missing)
-            candidates += [PathLiteral(p) for p in literals]
+            # Coercing a path literal to a string copies it into the store,
+            # which both evaluators abort on without a catchable error when
+            # the path is missing or its name is not a valid store path
+            # name. Those two are drawn as strings only.
+            candidates += [PathLiteral(p) for p in self.fixture.copyable]
             candidates += [Str(p) for p in (*self.fixture.existing, self.fixture.missing)]
         else:
             candidates += [Str(p) for p in (*self.store_paths, *self.store_subpaths)]
@@ -1166,8 +1158,23 @@ class Generator:
         payload = self.analysis.node(type_id).get("payload") or {}
         return self._paths(Paths(payload.get("absolute"), payload.get("inStore")))
 
+    @property
+    def package_store_paths(self) -> tuple[str, ...]:
+        """The existing store paths that `package` options draw. An
+        evaluation passes them to `builtins.storePath`, so the private
+        stores must hold them."""
+        if not any(kind == "package" for kind in self.analysis.kinds.values()):
+            return ()
+        return self.store_paths[:-1]
+
     def _t_package(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
-        store = st.sampled_from(tuple(Str(p) for p in self.store_paths))
+        # `types.package` turns a store path string into a derivation with
+        # `builtins.storePath`, which a writable store substitutes when the
+        # path is missing. Only store paths that exist are drawn.
+        existing = self.store_paths[:-1]
+        if not existing:
+            return self._stubs(shell=False)
+        store = st.sampled_from(tuple(Str(p) for p in existing))
         return st.sampled_from((False,) * 7 + (True,)).flatmap(
             lambda pick: store if pick else self._stubs(shell=False)
         )
@@ -1182,8 +1189,8 @@ class Generator:
             self._t_float("", depth),
             self._strings(Strings()),
             st.sampled_from(
-                tuple(PathLiteral(p) for p in self.fixture.existing)
-                + tuple(Str(p) for p in self.fixture.existing)
+                tuple(PathLiteral(p) for p in self.fixture.copyable)
+                + tuple(Str(p) for p in (*self.fixture.existing, self.fixture.missing))
             ),
             self._stubs(shell=False),
         ]

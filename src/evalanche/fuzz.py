@@ -59,6 +59,7 @@ from hypothesis.database import InMemoryExampleDatabase
 from evalanche import coverage, harness, hints, targets
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
+from evalanche.stores import PrivateStores
 from evalanche.outcome import (
     CONFLICT,
     READ_ONLY,
@@ -285,10 +286,13 @@ class Fuzzer:
         evaluators: tuple[Evaluator, ...],
         run: Settings,
         *,
+        stores: PrivateStores,
+        workdir: Path,
         progress: Callable[[str], None] | None = None,
         table: hints.HintTable | None = None,
     ):
         self.loaded = loaded
+        self.stores = stores
         self.run = run
         self.cppnix = next(e for e in evaluators if e.name == CPPNIX.name)
         self.lix = next(e for e in evaluators if e.name == LIX.name)
@@ -305,7 +309,9 @@ class Fuzzer:
         self.analysis = Analysis(schema)
         self.table = table
         self.placeholders = Placeholders(self.analysis)
-        self.workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-run-")))
+        # The loop's candidates and fixture live in a directory of their own
+        # under the run workdir, which also holds the private stores.
+        self.workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="loop-", dir=workdir)))
         self.fixture = FixtureDir.create(self.workdir)
         self.store_dir = read_store_dir(self.cppnix)
         store_path = existing_store_path(self.store_dir, pinned_lib())
@@ -324,6 +330,15 @@ class Fuzzer:
             invalid=run.invalid,
             pattern_misses=pattern_misses,
         )
+        # A `package` option can draw the pinned lib store path, and
+        # `builtins.storePath` would copy it into an empty private store in
+        # every evaluation until one finishes. The stores get it first.
+        seed = self.generator.package_store_paths
+        if seed and not all(stores.holds(e, seed) for e in (self.cppnix, self.lix)):
+            self.progress(f"store seed: the pinned lib source for `package` options")
+            stores.seed((self.cppnix, self.lix), seed)
+            times = ", ".join(f"{n} {t:.1f} s" for n, t in stores.seconds.items())
+            self.progress(f"store seed: copied in {times}")
         self.signer = Signer(
             Roots(loaded.root, loaded.lib_root),
             self.placeholders,
@@ -390,7 +405,7 @@ class Fuzzer:
             evaluator,
             harness.Expression(expression),
             limits=harness.Limits(timeout=timeout, heap=self.run.limits.heap),
-            store=self.loaded.store_option(),
+            store=self.stores.store(evaluator),
             options=self.run.options,
         )
 

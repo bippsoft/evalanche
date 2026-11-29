@@ -10,7 +10,6 @@ adds to its private store so that no download happens.
 from __future__ import annotations
 
 import json
-import shlex
 import subprocess
 from pathlib import Path
 
@@ -23,6 +22,8 @@ from evalanche.fixture import FixtureDir
 from evalanche.outcome import error_text
 from evalanche.strategies import Generator
 from evalanche.values import Attrs, Bool, HintRef, Int, List, NixText, Str, Value
+
+import reproduce
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HINTS = FIXTURES / "hints"
@@ -310,13 +311,8 @@ def test_reproducer_with_hint_values(tmp_path, file):
         assert "({ config, lib, pkgs, ... }:" in text
         assert 'pkgs.hello // { name = "from-hints"; }' in text
     path = tmp_path / "repro.nix"
-    path.write_text(text)
-    line = next(l for l in text.splitlines() if l.startswith("# run"))
     for evaluator in EVALUATORS:
-        words = shlex.split(line.removeprefix("# run"))
-        binary = str(evaluator.bin_dir() / "nix-instantiate")
-        words = [binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w for w in words]
-        run = subprocess.run(words, capture_output=True, text=True, check=False)
+        run = reproduce.run(text, path, evaluator)
         assert run.returncode == 1, run.stderr
         assert "services.greeter: package from hints" in run.stderr
 

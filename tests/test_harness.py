@@ -277,6 +277,21 @@ class HarnessCases:
         self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f'"{content}"')
 
+    def test_local_store_positions_name_the_store_dir(self):
+        # Lix 2.95.4 reports a file read from a private store under the
+        # store root, and the harness names it under the store directory.
+        fixture = self.tmp / f"fixture-{uuid.uuid4().hex}.nix"
+        fixture.write_text('\n  builtins.throw "boom"\n')
+        root = self.tmp / "positions"
+        result = self.run_expr(f'import "${{{fixture}}}"', store=LocalStore(root))
+        self.assertError(result, "boom")
+        store_dir = os.environ.get("NIX_STORE_DIR", "/nix/store")
+        files = [f.file for f in result.trace if f.file and fixture.name in f.file]
+        self.assertTrue(files, result.trace)
+        for file in files:
+            self.assertTrue(file.startswith(f"{store_dir}/"), file)
+        self.assertNotIn(os.path.realpath(root), result.stderr)
+
     def test_output_limit_truncates_stdout(self):
         result = self.run_expr(
             'builtins.concatStringsSep "" (builtins.genList (x: "a") 100000)',

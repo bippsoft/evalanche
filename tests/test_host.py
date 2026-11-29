@@ -21,6 +21,7 @@ from evalanche import harness, targets
 from evalanche.evaluators import EVALUATORS
 from evalanche.harness import Evaluation, Expression, Limits, ReadOnlyStore, cgroup_wrapper
 from evalanche.outcome import Outcome, classify
+from evalanche.stores import PrivateStores
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("EVALANCHE_HOST") != "1", reason="needs a real host"
@@ -68,7 +69,7 @@ def unique_flake(tmp_path: Path) -> Path:
     return flake
 
 
-def assert_store_reaches_evaluation(flake: Path, root: Path):
+def assert_store_reaches_evaluation(flake: Path, root: Path, workdir: Path):
     loaded = targets.load(CPPNIX, targets.from_flake(f"{flake}#service"))
     # CppNix 2.36.0 prints `local?root=X` back as `local://?root=X`.
     assert loaded.store is not None and loaded.store.endswith(f"?root={root}")
@@ -79,10 +80,17 @@ def assert_store_reaches_evaluation(flake: Path, root: Path):
     assert (root / source.lstrip("/")).is_dir()
     assert not Path(source).exists()
 
-    baseline = targets.baseline(tuple(EVALUATORS), loaded)
+    # The private stores are seeded from the chroot store, which alone
+    # holds the source.
+    assert loaded.seed == (source,)
+    workdir.mkdir()
+    stores = PrivateStores.create(workdir, EVALUATORS)
+    stores.seed(EVALUATORS, loaded.seed)
+    baseline = targets.baseline(tuple(EVALUATORS), loaded, stores)
     for entry in baseline.results:
         assert entry.outcome is Outcome.SUCCESS, entry.result.stderr[-2000:]
-        assert entry.result.argv[entry.result.argv.index("--store") + 1] == loaded.store
+        store = entry.result.argv[entry.result.argv.index("--store") + 1]
+        assert store == harness.local_store_url(stores.roots[entry.result.evaluator])
 
 
 def test_store_setting_reaches_the_evaluation(tmp_path, monkeypatch):
@@ -90,13 +98,13 @@ def test_store_setting_reaches_the_evaluation(tmp_path, monkeypatch):
     host = os.environ.get("NIX_CONFIG", "")
     monkeypatch.setenv("NIX_CONFIG", f"{host}\nstore = local?root={root}\n")
     monkeypatch.delenv("NIX_REMOTE", raising=False)
-    assert_store_reaches_evaluation(unique_flake(tmp_path), root)
+    assert_store_reaches_evaluation(unique_flake(tmp_path), root, tmp_path / "run")
 
 
 def test_nix_remote_reaches_the_evaluation(tmp_path, monkeypatch):
     root = tmp_path / "store"
     monkeypatch.setenv("NIX_REMOTE", f"local?root={root}")
-    assert_store_reaches_evaluation(unique_flake(tmp_path), root)
+    assert_store_reaches_evaluation(unique_flake(tmp_path), root, tmp_path / "run")
 
 
 def test_evaluation_without_the_store_misses_the_source(tmp_path, monkeypatch):

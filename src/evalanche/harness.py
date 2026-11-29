@@ -115,7 +115,12 @@ class LocalStore:
     """A private local store under `root`, opened read-write.
 
     The store root must contain no symlink, so the harness passes it after
-    `os.path.realpath`.
+    `os.path.realpath`. Both evaluators keep the store directory of
+    `NIX_STORE_DIR`, or `/nix/store`, in the names of its paths and write
+    them under `root/nix/store`. Lix 2.95.4 reports a position in a file it
+    read from the store at that location, and CppNix 2.36.0 under the store
+    directory. The harness rewrites the first form to the second, so that
+    positions and messages name store paths the same way on both.
     """
 
     root: Path
@@ -271,6 +276,43 @@ def real_path(path: Path | str) -> str:
     return os.path.realpath(path)
 
 
+def local_store_url(root: Path) -> str:
+    """The `--store` value that opens `LocalStore(root)`."""
+    return f"local?root={real_path(root)}"
+
+
+def store_location(evaluation: Evaluation) -> tuple[str, str] | None:
+    """The prefix under which a `LocalStore` keeps its paths on disk, and
+    the store directory prefix that names them, or None for another store."""
+    if not isinstance(evaluation.store, LocalStore):
+        return None
+    store_dir = evaluation.env.get("NIX_STORE_DIR") or os.environ.get("NIX_STORE_DIR")
+    logical = (store_dir or "/nix/store").rstrip("/") + "/"
+    return f"{real_path(evaluation.store.root)}/nix/store/", logical
+
+
+def _named_in_store(message: Message | None, location: tuple[str, str]) -> Message | None:
+    """`message` with every on-disk store location replaced by the store
+    directory."""
+    if message is None:
+        return None
+    disk, logical = location
+
+    def text(value):
+        return value.replace(disk, logical) if isinstance(value, str) else value
+
+    return Message(
+        msg=text(message.msg),
+        raw_msg=text(message.raw_msg),
+        file=text(message.file),
+        line=message.line,
+        column=message.column,
+        trace=tuple(
+            Frame(text(f.raw_msg), text(f.file), f.line, f.column) for f in message.trace
+        ),
+    )
+
+
 def build_argv(evaluation: Evaluation) -> list[str]:
     argv = [
         *evaluation.limits.wrapper,
@@ -289,7 +331,7 @@ def build_argv(evaluation: Evaluation) -> list[str]:
         case ReadOnlyStore(url):
             argv += ["--store", url]
         case LocalStore(root):
-            argv += ["--read-write-mode", "--store", f"local?root={real_path(root)}"]
+            argv += ["--read-write-mode", "--store", local_store_url(root)]
     for name, value in (*FIXED_SETTINGS, *evaluation.options):
         argv += ["--option", name, value]
     match evaluation.source:
@@ -631,6 +673,11 @@ def evaluate(evaluation: Evaluation) -> RawResult:
 
     out = stdout.text()
     err = stderr.text()
+    error = stderr.errors.error
+    location = store_location(evaluation)
+    if location is not None:
+        error = _named_in_store(error, location)
+        err = err.replace(*location)
     return RawResult(
         evaluator=evaluation.evaluator.name,
         argv=tuple(argv),
@@ -644,7 +691,7 @@ def evaluate(evaluation: Evaluation) -> RawResult:
         stderr=err,
         stdout_truncated=stdout.truncated,
         stderr_truncated=stderr.truncated,
-        error=stderr.errors.error,
+        error=error,
         messages=stderr.errors.count,
         line_limit_exceeded=stderr.line_limit_exceeded,
         strays=strays,

@@ -13,6 +13,7 @@ selection arrive in M2.
 [c18]: https://github.com/bippsoft/evalanche/issues/18#issuecomment-7246808096
 [c19]: https://github.com/bippsoft/evalanche/issues/19#issuecomment-7246832744
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
+[c24]: https://github.com/bippsoft/evalanche/issues/24#issuecomment-7248290778
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
@@ -92,6 +93,12 @@ in [#15][c15b].
 The coverage reason `constraint-mismatch`, for a type node that carries a
 table name and fails its row. The option is left at its default. Settled in
 [#23][c23].
+
+## Copyable fixture path
+
+A fixture path that exists and whose name is a valid store path name, which
+is `file`, `dir` and `dir/file`. Only these are drawn as path literals.
+Settled in [#24][c24].
 
 ## Coverage gap
 
@@ -176,11 +183,17 @@ follows them. Settled in [#39][c39].
 The set of planted and clean fixture modules and the `tests/catalogue.py`
 table that drives them. Settled in [#29][c29].
 
+## Fixture content
+
+The fixed text `"file"\n` in every fixture file, which is a Nix expression and
+readable text. Settled in [#24][c24].
+
 ## Fixture directory
 
 The run-owned directory that generated path values point into. It holds a
 file, a subdirectory, a name with a space, and one path that does not exist.
-Settled in [#17][c17].
+Settled in [#17][c17]. Every file holds the fixture content, as settled in
+[#24][c24].
 
 ## Fuzz step timeout
 
@@ -257,7 +270,8 @@ signature `invalid value accepted`. Settled in [#17][c17].
 ## Isolated run line
 
 The reproducer `run` command, which applies configuration isolation outside
-evalanche. Settled in [#39][c39].
+evalanche. Settled in [#39][c39]. It evaluates in a new private store, as
+settled in [#24][c24].
 
 ## Lib patch
 
@@ -386,6 +400,13 @@ on positions. Settled in [#18][c18].
 CppNix, which runs every example of `valid-input` and `merge`. Settled in
 [#14][c14].
 
+## Private store
+
+A `LocalStore` under the run workdir, one for each evaluator, opened with
+`--read-write-mode --store local?root=DIR` and removed with the workdir.
+`fuzz`, the shrink pass, the Lix cross-check and the baseline evaluate in
+it. Settled in [#24][c24].
+
 ## Probe
 
 A fixed value whose `check` result the exporter records under `probes`, used
@@ -470,6 +491,17 @@ signature components. It is a display handle only. Settled in [#14][c14].
 
 The version number of the signature rules, hashed into every signature id.
 Settled in [#14][c14].
+
+## Store copy
+
+The store path that coercing a path literal to a string produces, written
+to the private store. Settled in [#24][c24].
+
+## Store seed
+
+The `nix copy` of a flake target's source and the locked inputs loading
+resolved, from the caller's store into each private store before the first
+evaluation. Settled in [#24][c24].
 
 ## Store variables
 

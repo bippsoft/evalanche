@@ -11,8 +11,10 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -30,6 +32,7 @@ from evalanche import (
 )
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
 from evalanche.signature import MERGE, VALID_INPUT
+from evalanche.stores import PrivateStores
 
 EXIT_OK = 0
 EXIT_FAILURES = 1
@@ -365,6 +368,16 @@ def user_options(args: argparse.Namespace) -> tuple[tuple[str, str], ...]:
 
 
 def run_fuzz(args: argparse.Namespace) -> int:
+    """`fuzz` in a run workdir that holds the private stores and every
+    loop's candidates, removed when the command ends."""
+    workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-run-")))
+    try:
+        return fuzz_in(args, workdir)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     properties = list(dict.fromkeys(args.property)) or [VALID_INPUT]
     for name in properties:
         if name.split(".", 1)[0] not in IMPLEMENTED:
@@ -395,7 +408,9 @@ def run_fuzz(args: argparse.Namespace) -> int:
             f"{', '.join(hint_set.source_labels())}, digest {hint_set.digest[:12]}",
             file=sys.stderr,
         )
-    baseline = targets.baseline(chosen, loaded, options)
+    stores = PrivateStores.create(workdir, chosen)
+    seed_stores(stores, chosen, loaded)
+    baseline = targets.baseline(chosen, loaded, stores, options)
     if not baseline.ok:
         raise targets.TargetError(
             f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
@@ -445,10 +460,20 @@ def run_fuzz(args: argparse.Namespace) -> int:
         )
         if name == MERGE:
             fuzzer = merge.MergeFuzzer(
-                loaded, schema, all_entries, chosen, settings, table=table, relations=relations
+                loaded,
+                schema,
+                all_entries,
+                chosen,
+                settings,
+                stores=stores,
+                workdir=workdir,
+                table=table,
+                relations=relations,
             )
         else:
-            fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, table=table)
+            fuzzer = fuzz.Fuzzer(
+                loaded, schema, all_entries, chosen, settings, stores=stores, workdir=workdir, table=table
+            )
         try:
             runs.append(fuzzer.execute())
         except fuzz.InternalError:
@@ -481,6 +506,17 @@ def run_fuzz(args: argparse.Namespace) -> int:
     )
     sys.stdout.write(report.render(context, args.json))
     return code
+
+
+def seed_stores(stores: PrivateStores, chosen: tuple[Evaluator, ...], loaded: targets.LoadedTarget) -> None:
+    """Copy the paths loading resolved into every private store."""
+    if not loaded.seed:
+        return
+    noun = "path" if len(loaded.seed) == 1 else "paths"
+    print(f"store seed: {len(loaded.seed)} {noun}", file=sys.stderr)
+    stores.seed(chosen, loaded.seed)
+    times = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in stores.seconds.items())
+    print(f"store seed: copied in {times}", file=sys.stderr)
 
 
 def internal_error(fuzzer: fuzz.Fuzzer) -> int:

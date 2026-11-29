@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import time
@@ -21,10 +20,14 @@ import pytest
 
 from evalanche import harness, reproducer, signature, targets
 from evalanche.evaluators import EVALUATORS, pinned_lib
+from evalanche.fixture import CONTENT, FixtureDir
 from evalanche.fuzz import derive_limits
 from evalanche.harness import RawResult
 from evalanche.outcome import Outcome
+from evalanche.stores import PrivateStores, SeedError
 from evalanche.targets import Baseline, BaselineResult
+
+import reproduce
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -50,12 +53,7 @@ def reproducers(stdout: str) -> list[str]:
 def run_reproducer(text: str, path: Path, evaluator) -> subprocess.CompletedProcess:
     """Run a reproducer with the command on its `run` line, as a user would
     paste it."""
-    path.write_text(text)
-    line = next(l for l in text.splitlines() if l.startswith("# run"))
-    words = shlex.split(line.removeprefix("# run"))
-    binary = str(evaluator.bin_dir() / "nix-instantiate")
-    words = [binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w for w in words]
-    return subprocess.run(words, capture_output=True, text=True, check=False)
+    return reproduce.run(text, path, evaluator)
 
 
 def block_lines(stdout: str, number: int) -> list[str]:
@@ -93,6 +91,7 @@ def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
     assert "# signature " + block[0].split()[3] + " eval-error:" in text
     assert "# options   none\n" in text
     assert "# plain     nix-instantiate --eval --strict THIS_FILE" in text
+    assert f"# store     {reproducer.STORE_NOTE}\n" in text
     messages = {
         "cppnix": "'builtins.head' called on an empty list",
         "lix": "list index 0 is out of bounds",
@@ -464,6 +463,71 @@ def test_derived_limits():
     assert derive_limits(baseline(3.0, 600 * 2**20)) == harness.Limits(30.0, "1216M")
     assert derive_limits(baseline(0.1, 0), 2.5, "none") == harness.Limits(2.5, None)
     assert derive_limits(baseline(0.1, 0), None, "1G").heap == "1G"
+
+
+def test_run_line_opens_a_new_private_store(tmp_path):
+    """The store words of the `run` line, run by `/bin/sh` as pasted,
+    write a fixture copy and read it back on both evaluators."""
+    line = reproducer.run_line(())
+    assert f"nix-instantiate --eval --strict {reproducer.PRIVATE_STORE} --option " in line
+    fixture = FixtureDir.create(tmp_path)
+    expression = f'builtins.readFile "${{/. + "{fixture.root}/file"}}"'
+    for evaluator in EVALUATORS:
+        binary = evaluator.bin_dir() / "nix-instantiate"
+        run = subprocess.run(
+            ["/bin/sh", "-c", f'{binary} --eval {reproducer.PRIVATE_STORE} -E "$0"', expression],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert run.returncode == 0, run.stderr
+        assert run.stdout == f"{json.dumps(CONTENT)}\n"
+
+
+def test_private_stores_hold_fixture_copies(tmp_path):
+    """Each evaluator writes fixture copies to its own private store, and
+    a copy has the same store path whatever the fixture root."""
+    stores = PrivateStores.create(tmp_path, EVALUATORS)
+    paths = set()
+    for parent in (tmp_path / "a", tmp_path / "b"):
+        parent.mkdir()
+        fixture = FixtureDir.create(parent)
+        assert (fixture.root / "with space").read_text() == CONTENT
+        for evaluator in EVALUATORS:
+            expression = (
+                f'let p = "${{/. + "{fixture.root}/file"}}"; in '
+                f"[ p (builtins.readFile p) (import p) ]"
+            )
+            result = harness.evaluate(
+                harness.Evaluation(
+                    evaluator,
+                    harness.Expression(expression),
+                    store=stores.store(evaluator),
+                    json=True,
+                )
+            )
+            assert result.exit_code == 0, result.stderr
+            path, content, imported = json.loads(result.stdout)
+            assert (content, imported) == (CONTENT, "file")
+            paths.add(path)
+            name = os.path.basename(path)
+            assert (stores.roots[evaluator.name] / "nix" / "store" / name).is_file()
+    assert len(paths) == 1
+    stores.remove()
+    assert not stores.root.exists()
+
+
+def test_seeding_with_nothing_runs_no_copy(tmp_path):
+    stores = PrivateStores.create(tmp_path, EVALUATORS)
+    stores.seed(EVALUATORS, [])
+    assert stores.seconds == {}
+
+
+def test_failed_seed_names_the_evaluator(tmp_path):
+    stores = PrivateStores.create(tmp_path, EVALUATORS)
+    missing = f"{os.environ.get('NIX_STORE_DIR', '/nix/store')}/{'0' * 32}-absent"
+    with pytest.raises(SeedError, match="seeding the cppnix store failed"):
+        stores.seed(EVALUATORS[:1], [missing])
 
 
 def test_run_line_carries_the_heap_cap():

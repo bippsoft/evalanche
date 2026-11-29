@@ -4,7 +4,8 @@ A reproducer is a standalone Nix file for one signature. Its header names
 the target, the lib, the property, the signature, the expected outcome on
 each evaluator, the user overrides, the limits of the fuzzing run, the
 isolated `run` command and the plain command. The `run` command caps the
-heap at the run's size, and the plain command does not. The timeout and the
+heap at the run's size and evaluates in a new private store, as the run
+does (#24), and the plain command does neither. The timeout and the
 output limit have no portable form on a command line, so the header records
 them and the expected outcome names the one that applies. The body binds `target`, then the generated modules, and evaluates
 the configuration the way `targets.nix` does, so a reproducer gives the
@@ -37,16 +38,28 @@ ISOLATION = (
     "XDG_CONFIG_HOME=/nonexistent"
 )
 PLAIN = "nix-instantiate --eval --strict THIS_FILE (reads the host Nix configuration)"
+# The `run` line evaluates in an empty private store, as the fuzzing run
+# does. Nix refuses a store root below a symlink, and `mktemp -d` gives one
+# under `/var` on macOS.
+PRIVATE_STORE = '--read-write-mode --store "local?root=$(realpath "$(mktemp -d)")"'
+STORE_NOTE = (
+    "the run line opens an empty store, which downloads the pinned lib "
+    "and any flake inputs once"
+)
 
 
 def run_line(options: Sequence[tuple[str, str]], heap: str | None = None) -> str:
-    """The isolated command with the fixed settings and the user overrides.
-    With `heap`, the command caps the Boehm heap at the size the run used."""
-    words = ["nix-instantiate", "--eval", "--strict"]
+    """The isolated command in a new private store, with the fixed settings
+    and the user overrides. With `heap`, the command caps the Boehm heap at
+    the size the run used."""
+    words = []
     for name, value in (*harness.FIXED_SETTINGS, *options):
         words += ["--option", name, value]
     cap = f" GC_MAXIMUM_HEAP_SIZE={shlex.quote(heap)}" if heap is not None else ""
-    return f"{ISOLATION}{cap} {shlex.join(words)} THIS_FILE"
+    return (
+        f"{ISOLATION}{cap} nix-instantiate --eval --strict {PRIVATE_STORE} "
+        f"{shlex.join(words)} THIS_FILE"
+    )
 
 
 def mib(size: int) -> str:
@@ -168,6 +181,7 @@ def header_lines(header: Header) -> list[str]:
         *([f"# hints     {header.hints}"] if header.hints is not None else []),
         *([f"# limits    {header.limits_line()}"] if header.limits is not None else []),
         f"# run       {run_line(header.options, header.limits.heap if header.limits else None)}",
+        f"# store     {STORE_NOTE}",
         f"# plain     {PLAIN}",
     ]
     return lines
