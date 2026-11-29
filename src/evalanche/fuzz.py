@@ -51,6 +51,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.database import InMemoryExampleDatabase
@@ -101,7 +102,7 @@ REJECTION_MINIMUM = 20
 
 # Bytes per buffer. A draw that needs more is invalid and is skipped.
 BUFFER_SIZE = 8192
-# Invalid draws allowed per example before the run gives up.
+# Invalid draws allowed per drawn candidate before the run gives up.
 INVALID_LIMIT = 50
 PROGRESS_SECONDS = 10.0
 
@@ -177,6 +178,14 @@ class Candidate:
     path: str
     marks: tuple[Mark, ...] = ()
 
+    @property
+    def sources(self) -> tuple[str, ...]:
+        return (self.path,)
+
+    @property
+    def shown(self) -> str:
+        return self.text
+
 
 @dataclass(frozen=True)
 class Evaluated:
@@ -197,6 +206,8 @@ class Failure:
     shrunk: bool
     # The accepted near miss of an `invalid-accepted` verdict.
     mark: Mark | None = None
+    # The sides of a `merge` failure, an `evalanche.merge.MergeDetail`.
+    merge: Any = None
 
     @property
     def id(self) -> str:
@@ -261,7 +272,10 @@ def _fail(cls: type[SignatureFailure], key: tuple) -> None:
 
 
 class Fuzzer:
-    """One run of `valid-input` against a loaded target."""
+    """One run of `valid-input` against a loaded target. `MergeFuzzer` in
+    `evalanche.merge` runs `merge` with the same loop."""
+
+    property = VALID_INPUT
 
     def __init__(
         self,
@@ -474,7 +488,9 @@ class Fuzzer:
         return None
 
     def draws(self, test, rng: random.Random) -> Iterator[tuple[bytes, Candidate]]:
-        invalid = 0
+        # The limit counts drawn candidates, since a batch draws all of its
+        # candidates before any of them is evaluated.
+        invalid = valid = 0
         while True:
             buffer = rng.randbytes(BUFFER_SIZE)
             self.mode = "draw"
@@ -482,10 +498,18 @@ class Fuzzer:
             test.hypothesis.fuzz_one_input(buffer)
             if not self.drawn:
                 invalid += 1
-                if invalid > INVALID_LIMIT * max(self.examples, 1):
-                    raise RuntimeError("the strategy drew no valid example")
+                if invalid > INVALID_LIMIT * max(valid, 1):
+                    raise RuntimeError(self.no_example())
                 continue
+            valid += 1
             yield buffer, self.candidate(self.drawn[0])
+
+    def no_example(self) -> str:
+        return "the strategy drew no valid example"
+
+    def strategy(self):
+        """The Hypothesis strategy of one example."""
+        return self.generator.config()
 
     def explore(self, test, rng: random.Random) -> str:
         draws = self.draws(test, rng)
@@ -698,7 +722,7 @@ class Fuzzer:
     def execute(self) -> RunResult:
         seed = self.run.seed if self.run.seed is not None else new_seed()
         rng = random.Random(seed)
-        self.progress(f"fuzz: seed {seed}")
+        self.progress(f"fuzz: {self.property}, seed {seed}")
         database = InMemoryExampleDatabase()
         common = dict(
             database=database,
@@ -707,7 +731,7 @@ class Fuzzer:
             verbosity=Verbosity.quiet,
             report_multiple_bugs=True,
         )
-        strategy = self.generator.config()
+        strategy = self.strategy()
 
         def body(config):
             self.body(config)
@@ -769,6 +793,30 @@ class Fuzzer:
                 )
             )
         return out
+
+
+def combine(runs: list[RunResult]) -> RunResult:
+    """One result for the loops of one run, in `--property` order."""
+    if len(runs) == 1:
+        return runs[0]
+    outcomes: dict[str, dict[str, int]] = {}
+    for run in runs:
+        for name, counts in run.outcomes.items():
+            into = outcomes.setdefault(name, {})
+            for outcome, count in counts.items():
+                into[outcome] = into.get(outcome, 0) + count
+    invalid = next((r.invalid for r in runs if r.invalid.rate), runs[0].invalid)
+    return RunResult(
+        examples=sum(r.examples for r in runs),
+        seconds=sum(r.seconds for r in runs),
+        stopped=runs[-1].stopped,
+        failures=[f for r in runs for f in r.failures],
+        high_rejection=[e for r in runs for e in r.high_rejection],
+        seed=runs[0].seed,
+        unused_expect=[e for e in runs[0].unused_expect if all(e in r.unused_expect for r in runs)],
+        invalid=invalid,
+        outcomes=outcomes,
+    )
 
 
 class _GapPaths:

@@ -11,8 +11,11 @@ the configuration the way `targets.nix` does, so a reproducer gives the
 same message as the fuzzing run. The reproducer of an `invalid-accepted`
 verdict forces the configuration with `deepSeq` and then throws the text
 that names the accepted near miss, so it exits 1 while the type accepts the
-value and shows the rejection once the type refuses it. With a hint set,
-the header gains a
+value and shows the rejection once the type refuses it. A `merge`
+reproducer (#14, #18) binds each side's modules by its label, evaluates
+both with the success walker of `success.nix` inlined, and throws
+`<relation>: <option> is <v1> for base and <v2> for <label>` when the two
+values differ. With a hint set, the header gains a
 `hints` line with the digest and the sources. Definitions stay concrete,
 and a hint reference reaches `target.hints` through the `target` binding or
 imports the canonical path of its `--hints` file.
@@ -25,9 +28,9 @@ import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from evalanche import harness, targets
+from evalanche import harness, success, targets
 from evalanche.evaluators import pinned_source
-from evalanche.values import INDENT, Attrs, attr_name, module_expression, string
+from evalanche.values import INDENT, Attrs, Module, attr_name, module_expression, string
 
 ISOLATION = (
     "env -u NIX_CONFIG NIX_CONF_DIR=/nonexistent NIX_USER_CONF_FILES=/nonexistent "
@@ -108,13 +111,18 @@ def target_binding(loaded: targets.LoadedTarget) -> tuple[str, bool]:
     return text, True
 
 
-def generated_binding(configs: Sequence[Attrs]) -> str:
+def generated_binding(
+    configs: Sequence[Attrs], files: Sequence[int] | None = None, name: str = "generated"
+) -> str:
+    """The binding of a list of generated modules. `files` holds the
+    `_file` index of each module, its position by default."""
     if not configs:
-        return f"{INDENT}generated = [ ];\n"
+        return f"{INDENT}{attr_name(name)} = [ ];\n"
     items = "".join(
-        f"{INDENT * 2}({module_expression(c, i, 2)})\n" for i, c in enumerate(configs)
+        f"{INDENT * 2}({module_expression(c, i if files is None else files[i], 2)})\n"
+        for i, c in enumerate(configs)
     )
-    return f"{INDENT}generated = [\n{items}{INDENT}];\n"
+    return f"{INDENT}{attr_name(name)} = [\n{items}{INDENT}];\n"
 
 
 @dataclass(frozen=True)
@@ -143,16 +151,7 @@ class Header:
         return ", ".join(parts)
 
 
-def render(
-    header: Header,
-    loaded: targets.LoadedTarget,
-    configs: Sequence[Attrs],
-    assertions: bool,
-    throw: str | None = None,
-) -> str:
-    """The reproducer text. With `assertions` the configuration is checked
-    with `checkAssertWarn`, as the fuzzing run does. With `throw` the
-    checked configuration is forced and the text is thrown after it."""
+def header_lines(header: Header) -> list[str]:
     options = (
         " ".join(shlex.join(["--option", n, v]) for n, v in header.options)
         if header.options
@@ -171,30 +170,119 @@ def render(
         f"# run       {run_line(header.options, header.limits.heap if header.limits else None)}",
         f"# plain     {PLAIN}",
     ]
-    binding, extra_args = target_binding(loaded)
-    args = f"{INDENT * 2}modules = target.modules ++ generated;\n"
+    return lines
+
+
+def _arguments(extra_args: bool, level: int) -> str:
+    pad = INDENT * level
+    args = f"{pad}modules = target.modules ++ generated;\n"
     if extra_args:
         args += (
-            f"{INDENT * 2}specialArgs = target.specialArgs or {{ }};\n"
-            f"{INDENT * 2}class = target.class or null;\n"
+            f"{pad}specialArgs = target.specialArgs or {{ }};\n"
+            f"{pad}class = target.class or null;\n"
         )
+    return args
+
+
+def _checked(assertions: bool) -> str:
+    if assertions:
+        return (
+            "target.lib.asserts.checkAssertWarn result.config.assertions "
+            "(result.config.warnings or [ ]) config"
+        )
+    return "config"
+
+
+def render(
+    header: Header,
+    loaded: targets.LoadedTarget,
+    configs: Sequence[Attrs],
+    assertions: bool,
+    throw: str | None = None,
+    files: Sequence[int] | None = None,
+) -> str:
+    """The reproducer text. With `assertions` the configuration is checked
+    with `checkAssertWarn`, as the fuzzing run does. With `throw` the
+    checked configuration is forced and the text is thrown after it.
+    `files` holds the `_file` index of each module."""
+    lines = header_lines(header)
+    binding, extra_args = target_binding(loaded)
+    args = _arguments(extra_args, 2)
     body = (
         "let\n"
         + binding
-        + generated_binding(configs)
+        + generated_binding(configs, files)
         + f"{INDENT}result = target.lib.evalModules {{\n{args}{INDENT}}};\n"
         + f'{INDENT}config = builtins.removeAttrs result.config [ "_module" ];\n'
         + "in\n"
     )
-    if assertions:
-        checked = (
-            "target.lib.asserts.checkAssertWarn result.config.assertions "
-            "(result.config.warnings or [ ]) config"
-        )
-    else:
-        checked = "config"
+    checked = _checked(assertions)
     if throw is None:
         body += checked + "\n"
     else:
         body += f"builtins.deepSeq ({checked}) (throw {string(throw)})\n"
     return "\n".join(lines) + "\n" + body
+
+
+def select(path: Sequence[str]) -> str:
+    """An attribute selection, empty for the whole value."""
+    return "".join(f".{attr_name(name)}" for name in path)
+
+
+def render_merge(
+    header: Header,
+    loaded: targets.LoadedTarget,
+    sides: Sequence[tuple[str, Sequence[Module]]],
+    assertions: bool,
+    relation: str,
+    option: str | None,
+    path: Sequence[str],
+) -> str:
+    """The reproducer of a `property-violated` merge verdict. Each side is
+    a label and its modules, base first. The value at `path` is compared,
+    or the whole configuration when `path` is empty, and a failing side
+    fails the comparison with its own error."""
+    lines = header_lines(header)
+    binding, extra_args = target_binding(loaded)
+    walker = success.walker_text().replace("\n", f"\n{INDENT}")
+    body = "let\n" + binding
+    for name, modules in sides:
+        body += generated_binding([m.config for m in modules], [m.file for m in modules], name)
+    pad = INDENT * 3
+    body += (
+        f"{INDENT}walk = {walker};\n"
+        f"{INDENT}eval =\n{INDENT * 2}generated:\n{INDENT * 2}let\n"
+        f"{pad}result = target.lib.evalModules {{\n{_arguments(extra_args, 4)}{pad}}};\n"
+        f'{pad}config = builtins.removeAttrs result.config [ "_module" ];\n'
+        f"{INDENT * 2}in\n{INDENT * 2}walk ({_checked(assertions)});\n"
+    )
+    names = [name for name, _ in sides]
+    fallback = " or null" if path else ""
+    for name in names:
+        body += f"{INDENT}{attr_name(name + 'Value')} = (eval {attr_name(name)}){select(path)}{fallback};\n"
+    first = attr_name(names[0] + "Value")
+    rest = [attr_name(n + "Value") for n in names[1:]]
+    condition = " && ".join(f"{first} == {r}" for r in rest)
+    shown = option or "the configuration"
+    parts = " and ".join(
+        f"${{builtins.toJSON {attr_name(n + 'Value')}}} for {n}" for n in names
+    )
+    message = f"{relation}: {shown} is {parts}"
+    body += f"in\nif {condition} then\n{INDENT}{first}\nelse\n{INDENT}throw {_template(message)}\n"
+    return "\n".join(lines) + "\n" + body
+
+
+def _template(text: str) -> str:
+    """A Nix string that keeps its `${...}` interpolations."""
+    out = []
+    i = 0
+    while i < len(text):
+        if text.startswith("${", i):
+            end = text.index("}", i)
+            out.append(text[i : end + 1])
+            i = end + 1
+            continue
+        c = text[i]
+        out.append({"\\": "\\\\", '"': '\\"', "\n": "\\n", "$": "\\$"}.get(c, c))
+        i += 1
+    return '"' + "".join(out) + '"'

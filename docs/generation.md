@@ -14,7 +14,8 @@ from #23, and the code is split across four modules.
 
 A generated value is a tree of `Null`, `Bool`, `Int`, `Float`, `Str`,
 `PathLiteral`, `List`, `Attrs`, `Lambda`, `StubDerivation`, `HintRef` and
-`NixText` nodes, and
+`NixText` nodes, the wrappers `MkIf`, `MkMerge`, `MkOverride` and `MkOrder`,
+and `NearMiss`, and
 `to_nix` renders it as Nix text. Values never travel as JSON, since JSON has no
 path, function or derivation. The same text appears in a fuzzing run and in a
 reproducer, so it has to be readable as well as exact.
@@ -38,11 +39,21 @@ reproducer, so it has to be readable as well as exact.
   an `import` of the file's canonical path.
 - **Nix text** from a `{ nix = "<text>"; }` hint value prints verbatim in
   parentheses.
+- **Wrappers** print as `lib.mkIf`, `lib.mkMerge [ ... ]`, `lib.mkOverride`
+  and `lib.mkOrder`. A priority or order with a name in lib prints by that
+  name, which is `lib.mkVMOverride`, `lib.mkForce`,
+  `lib.mkImageMediaOverride`, `lib.mkDefault`, `lib.mkOptionDefault`,
+  `lib.mkBefore` and `lib.mkAfter`. A drawn `mkOverride 100` or
+  `mkOrder 1000` prints in full, apart from a definition without the
+  wrapper. `docs/merge.md` describes how the `merge` property draws them.
 
 A generated module is
 `{ ... }: { _file = "<evalanche-generated-N>"; config = { ... }; }`, a function
 of its module arguments. When a value holds Nix text the module is written
-`{ config, lib, pkgs, ... }:` so that the text can read them. Module
+`{ config, lib, pkgs, ... }:` so that the text can read them, and a module
+with a wrapper is written `{ lib, ... }:`. A `Module` node pairs the
+definitions of one module with the index of its `_file`, which modules split
+by `merge.split-merge` share. Module
 arguments are passed lazily, so a target without `pkgs` fails only when the
 text uses it. Putting the definitions under `config` keeps an option named
 `imports` or `options` an option. A generated file holds `target: <module>`,

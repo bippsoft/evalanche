@@ -3,6 +3,11 @@
 The human report goes to stdout after the run, and `--json` replaces it
 with one JSON document. With no corpus yet, each signature block prints its
 reproducer text where the corpus path will go.
+
+A `merge` block (#18) heads with `merge.<relation>`, shows one `observed`
+line per side and lists each side's generated modules. Its JSON entry
+carries `relation`, `observed` with a `side` per entry, and `sides` with
+the definitions of each side.
 """
 
 from __future__ import annotations
@@ -18,7 +23,14 @@ from evalanche import __version__, coverage, harness, hints, reproducer, targets
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
 from evalanche.outcome import Outcome
-from evalanche.signature import DIFFERENTIAL, INVALID_MESSAGE, SCHEME, Signer, has_message
+from evalanche.signature import (
+    DIFFERENTIAL,
+    INVALID_MESSAGE,
+    PROPERTY_VIOLATED,
+    SCHEME,
+    Signer,
+    has_message,
+)
 from evalanche.values import INDENT, to_nix
 
 FORMAT = 1
@@ -131,9 +143,15 @@ def raw_message(evaluated: Evaluated | None) -> str | None:
     return harness.strip_ansi(error.raw_msg or error.msg).strip()
 
 
+def violated(failure: Failure) -> bool:
+    return failure.merge is not None and failure.signature.outcome == PROPERTY_VIOLATED
+
+
 def expected(context: Context, failure: Failure) -> str:
     if failure.mark is not None:
         return accepted(context, failure)
+    if violated(failure):
+        return merge_expected(context, failure)
     cpp_outcome = outcome_text(context, failure.cppnix.outcome)
     cpp = f"{cpp_outcome} on {context.evaluator('cppnix')}"
     lix = failure.lix
@@ -169,6 +187,33 @@ def accepted(context: Context, failure: Failure) -> str:
     return f"accepted on {cpp}, {lix.outcome} on {context.evaluator('lix')}"
 
 
+def merge_expected(context: Context, failure: Failure) -> str:
+    """The expected line of a `property-violated` reproducer, which throws
+    when the sides differ."""
+    cpp = context.evaluator("cppnix")
+    sides = failure.merge.sides
+    if any(s.lix is None for s in sides):
+        return f"throws on {cpp}, Lix not run"
+    if lix_agrees(context, failure):
+        return f"throws on {cpp} and {context.evaluator('lix')}"
+    return f"throws on {cpp}, sides agree on {context.evaluator('lix')}"
+
+
+def lix_agrees(context: Context, failure: Failure) -> bool:
+    """Whether every side has the same class on Lix as on CppNix."""
+    return all(
+        s.lix is not None and s.lix.outcome is s.cppnix.outcome for s in failure.merge.sides
+    )
+
+
+def property_label(failure: Failure) -> str:
+    """`merge.<relation>` for a merge verdict, else the property."""
+    s = failure.signature
+    if s.relation is not None and s.property != DIFFERENTIAL:
+        return f"{s.property}.{s.relation}"
+    return s.property
+
+
 def near_miss(failure: Failure) -> str:
     """The accepted near miss as one line of Nix."""
     return reproducer.one_line(to_nix(failure.mark.value))
@@ -184,7 +229,9 @@ def accepted_throw(failure: Failure) -> str:
 
 def summary(failure: Failure) -> str:
     signature = failure.signature
-    if signature.type is not None:
+    if signature.relation is not None:
+        text = f"{signature.relation} at {signature.option or 'no option'}"
+    elif signature.type is not None:
         text = f"{signature.message} at {signature.option}"
     elif signature.paths is not None:
         text = ", ".join(signature.paths) or "no options defined"
@@ -199,13 +246,33 @@ def reproducer_text(context: Context, failure: Failure) -> str:
     header = reproducer.Header(
         target=context.loaded.name,
         lib=lib_comment(context),
-        property=failure.signature.property,
+        property=property_label(failure),
         signature=summary(failure),
         expected=expected(context, failure),
         options=context.options,
         hints=hints_line(context),
         limits=context.limits,
     )
+    if violated(failure):
+        detail = failure.merge
+        return reproducer.render_merge(
+            header,
+            context.loaded,
+            [(side.side, side.modules) for side in detail.sides],
+            context.assertions,
+            detail.relation,
+            failure.signature.option,
+            detail.path,
+        )
+    if failure.merge is not None:
+        modules = failure.merge.reproduce
+        return reproducer.render(
+            header,
+            context.loaded,
+            [m.config for m in modules],
+            context.assertions,
+            files=[m.file for m in modules],
+        )
     throw = accepted_throw(failure) if failure.mark is not None else None
     return reproducer.render(
         header, context.loaded, [failure.config], context.assertions, throw=throw
@@ -246,13 +313,36 @@ def lib_comment(context: Context) -> str:
     return f"{version} ({context.loaded.lib_source})"
 
 
-def definitions(failure: Failure) -> list[str]:
-    """The definitions of the example, one per line, without the braces."""
-    text = to_nix(failure.config)
-    lines = text.splitlines()
+def definition_lines(config) -> list[str]:
+    """The definitions of one config, one per line, without the braces."""
+    lines = to_nix(config).splitlines()
     if len(lines) < 2:
         return []
     return [line.removeprefix(INDENT) for line in lines[1:-1]]
+
+
+def definitions(failure: Failure) -> list[str]:
+    """The definitions of the example, one per line, without the braces.
+    A merge failure lists each module of each side under a heading."""
+    if failure.merge is None:
+        return definition_lines(failure.config)
+    out = []
+    for side in failure.merge.sides:
+        for index, module in enumerate(side.modules):
+            file = f", file {module.file}" if module.file != index else ""
+            out.append(f"{side.side}, module {index}{file}")
+            out += [f"  {line}" for line in definition_lines(module.config)] or ["  none"]
+    return out
+
+
+def observed_text(side) -> str:
+    """What one side gave, its value at the signature option as JSON, or
+    its class and message."""
+    if side.has_value:
+        return json.dumps(side.value, ensure_ascii=False)
+    message = raw_message(side.cppnix)
+    first = message.splitlines()[0] if message else "no message"
+    return f"{side.cppnix.outcome}, {first}"
 
 
 def differential_ids(failures: Sequence[Failure]) -> dict[tuple, str]:
@@ -261,7 +351,7 @@ def differential_ids(failures: Sequence[Failure]) -> dict[tuple, str]:
     for failure in failures:
         if failure.signature.property == DIFFERENTIAL:
             s = failure.signature
-            out[(s.outcome, s.message, s.option, s.position, s.paths)] = failure.id
+            out[(s.outcome, s.message, s.option, s.position, s.paths, s.relation)] = failure.id
     return out
 
 
@@ -343,9 +433,11 @@ def block(context: Context, number: int, failure: Failure, split: dict) -> list[
     signature = failure.signature
     signer = context.signer
     cpp = failure.cppnix
-    lines = [f"{number:<2} {signature.property}  {signature.outcome}  {failure.id}"]
+    lines = [f"{number:<2} {property_label(failure)}  {signature.outcome}  {failure.id}"]
     if failure.found_by is not None:
         lines.append(f"{BLOCK}found by {failure.found_by}")
+    if violated(failure):
+        return lines + merge_block(context, failure, split)
     if signature.message is not None:
         lines.append(f"{BLOCK}{signature.message}")
     if signature.option is not None:
@@ -378,6 +470,46 @@ def block(context: Context, number: int, failure: Failure, split: dict) -> list[
     return lines
 
 
+def merge_block(context: Context, failure: Failure, split: dict) -> list[str]:
+    """The lines of a `property-violated` block after the class line."""
+    signature = failure.signature
+    detail = failure.merge
+    label = detail.sides[-1].side
+    shown = signature.option or "the configuration"
+    lines = [f"{BLOCK}{shown} differs between base and {label}"]
+    lines.append(f"{BLOCK}option    {signature.option or '<none>'}")
+    if detail.others:
+        lines.append(f"{BLOCK}also      {', '.join(detail.others)}")
+    for side in detail.sides:
+        lines.append(f"{BLOCK}observed  {side.side} gives {observed_text(side)}")
+    if failure.found_by is None:
+        lines.append(f"{BLOCK}lix       {merge_lix_line(context, failure, split)}")
+    else:
+        lines.append(f"{BLOCK}lix       {status(failure.lix)}, {failure.lix.outcome}")
+    examples = str(failure.examples)
+    if not failure.shrunk:
+        examples += ", not fully shrunk"
+    lines.append(f"{BLOCK}examples  {examples}")
+    lines.append(f"{BLOCK}definitions")
+    lines += [f"{BLOCK}  {line}" for line in definitions(failure)]
+    lines.append(f"{BLOCK}reproducer")
+    lines += [
+        f"{BLOCK}  {line}" if line else "" for line in reproducer_text(context, failure).splitlines()
+    ]
+    return lines
+
+
+def merge_lix_line(context: Context, failure: Failure, split: dict) -> str:
+    sides = failure.merge.sides
+    if any(s.lix is None for s in sides):
+        return "not run, the time budget was spent"
+    if not lix_agrees(context, failure):
+        s = failure.signature
+        found = split.get((s.outcome, s.message, s.option, s.position, s.paths, s.relation))
+        return f"different outcome, see differential {found}"
+    return "same"
+
+
 def lix_line(context: Context, failure: Failure, split: dict) -> str:
     lix = failure.lix
     if lix is None:
@@ -385,7 +517,7 @@ def lix_line(context: Context, failure: Failure, split: dict) -> str:
     cpp = failure.cppnix
     if lix.outcome is not cpp.outcome:
         s = failure.signature
-        found = split.get((s.outcome, s.message, s.option, s.position, s.paths))
+        found = split.get((s.outcome, s.message, s.option, s.position, s.paths, s.relation))
         return f"different outcome, see differential {found}"
     signer = context.signer
     if not has_message(cpp.outcome, cpp.result) or signer.message(lix.result) == signer.message(
@@ -420,7 +552,7 @@ def to_json(context: Context) -> dict:
             {
                 "id": failure.id,
                 "property": failure.signature.property,
-                "relation": None,
+                "relation": failure.signature.relation,
                 "foundBy": failure.found_by,
                 "outcome": failure.signature.outcome,
                 "signature": failure.signature.to_json(),
@@ -430,14 +562,15 @@ def to_json(context: Context) -> dict:
                 },
                 "examples": failure.examples,
                 "shrunk": failure.shrunk,
-                "definitions": [to_nix(failure.config)],
+                "definitions": json_definitions(failure),
                 "nearMiss": None
                 if failure.mark is None
                 else {
                     "path": coverage.show_path(failure.mark.concrete),
                     "value": to_nix(failure.mark.value),
                 },
-                "observed": None,
+                "observed": json_observed(failure),
+                "sides": json_sides(failure),
                 "reproducer": {"file": None, "text": text},
             }
         )
@@ -477,6 +610,44 @@ def to_json(context: Context) -> dict:
         "failures": failures,
         "exit": context.exit,
     }
+
+
+def json_definitions(failure: Failure) -> list[str]:
+    """The definitions as Nix text, one entry per base module of a merge
+    failure."""
+    if failure.merge is None:
+        return [to_nix(failure.config)]
+    return [to_nix(m.config) for m in failure.merge.sides[0].modules]
+
+
+def json_observed(failure: Failure) -> list[dict] | None:
+    if not violated(failure):
+        return None
+    out = []
+    for side in failure.merge.sides:
+        out.append(
+            {
+                "side": side.side,
+                "outcome": str(side.cppnix.outcome),
+                "value": json.dumps(side.value, ensure_ascii=False) if side.has_value else None,
+                "message": None if side.has_value else raw_message(side.cppnix),
+            }
+        )
+    return out
+
+
+def json_sides(failure: Failure) -> list[dict] | None:
+    """Each side with its modules, which the corpus (#45) replays."""
+    if failure.merge is None:
+        return None
+    return [
+        {
+            "side": side.side,
+            "definitions": [to_nix(m.config) for m in side.modules],
+            "files": [m.file for m in side.modules],
+        }
+        for side in failure.merge.sides
+    ]
 
 
 def hints_json(context: Context) -> dict | None:

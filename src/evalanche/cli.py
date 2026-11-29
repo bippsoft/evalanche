@@ -22,13 +22,14 @@ from evalanche import (
     fuzz,
     harness,
     hints,
+    merge,
     outcome,
     report,
     strategies,
     targets,
 )
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
-from evalanche.signature import VALID_INPUT
+from evalanche.signature import MERGE, VALID_INPUT
 
 EXIT_OK = 0
 EXIT_FAILURES = 1
@@ -36,15 +37,23 @@ EXIT_ERROR = 2
 EXIT_STRICT = 3
 
 PROPERTIES = ("valid-input", "merge", "differential")
-IMPLEMENTED = ("valid-input",)
+IMPLEMENTED = ("valid-input", "merge")
 
 DEFAULT_FINGERPRINT_DEPTH = 3
 SCHEMA_OUTPUT_LIMIT = 2**30
 
 
 def property_name(value: str) -> str:
-    if value in PROPERTIES or re.fullmatch(r"merge\.[A-Za-z0-9_-]+", value):
+    if value in PROPERTIES:
         return value
+    if re.fullmatch(r"merge\.[A-Za-z0-9_-]+", value):
+        relation = value.split(".", 1)[1]
+        if relation in merge.RELATIONS:
+            return value
+        raise argparse.ArgumentTypeError(
+            f"unknown merge relation `{relation}`, expected one of "
+            + ", ".join(f"`{name}`" for name in merge.RELATIONS)
+        )
     raise argparse.ArgumentTypeError(
         f"unknown property `{value}`, expected one of "
         + ", ".join(f"`{name}`" for name in PROPERTIES)
@@ -358,8 +367,12 @@ def user_options(args: argparse.Namespace) -> tuple[tuple[str, str], ...]:
 def run_fuzz(args: argparse.Namespace) -> int:
     properties = list(dict.fromkeys(args.property)) or [VALID_INPUT]
     for name in properties:
-        if name not in IMPLEMENTED:
+        if name.split(".", 1)[0] not in IMPLEMENTED:
             return not_implemented(f"property `{name}`")
+    # One loop per property in `--property` order. Every `merge` value
+    # joins one loop over the relations they select.
+    loops = list(dict.fromkeys(name.split(".", 1)[0] for name in properties))
+    relations = merge.relations(properties)
     options = user_options(args)
     target = targets.from_arguments(args.target, args.file)
     chosen = evaluators(args)
@@ -412,21 +425,37 @@ def run_fuzz(args: argparse.Namespace) -> int:
     max_examples = args.max_examples
     if max_examples is None and args.time_budget is None:
         max_examples = fuzz.DEFAULT_MAX_EXAMPLES
-    settings = fuzz.Settings(
-        limits=limits,
-        options=options,
-        jobs=args.jobs or default_jobs(),
-        max_examples=max_examples,
-        deadline=deadline,
-        rejection_threshold=args.rejection_threshold,
-        seed=args.seed if args.seed is not None else fuzz.new_seed(),
-        invalid=fuzz.invalid_rate(VALID_INPUT, args.invalid),
-    )
-    fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, table=table)
-    try:
-        run = fuzzer.execute()
-    except fuzz.InternalError:
-        return internal_error(fuzzer)
+    run_seed = args.seed if args.seed is not None else fuzz.new_seed()
+    runs = []
+    fuzzer = None
+    for number, name in enumerate(loops):
+        # The budget left is shared evenly by the loops still to run.
+        share = None
+        if deadline is not None:
+            share = time.monotonic() + (deadline - time.monotonic()) / (len(loops) - number)
+        settings = fuzz.Settings(
+            limits=limits,
+            options=options,
+            jobs=args.jobs or default_jobs(),
+            max_examples=max_examples,
+            deadline=share,
+            rejection_threshold=args.rejection_threshold,
+            seed=run_seed,
+            invalid=fuzz.invalid_rate(name, args.invalid),
+        )
+        if name == MERGE:
+            fuzzer = merge.MergeFuzzer(
+                loaded, schema, all_entries, chosen, settings, table=table, relations=relations
+            )
+        else:
+            fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, table=table)
+        try:
+            runs.append(fuzzer.execute())
+        except fuzz.InternalError:
+            return internal_error(fuzzer)
+        if runs[-1].stopped == "interrupted":
+            break
+    run = fuzz.combine(runs)
     if run.failures:
         code = EXIT_FAILURES
     elif args.strict and run.high_rejection:
@@ -459,19 +488,19 @@ def internal_error(fuzzer: fuzz.Fuzzer) -> int:
     the target is named, and any other cause blames the generated module."""
     candidate, evaluated = fuzzer.internal
     result = evaluated.result
-    cause = outcome.internal_cause(result, outcome.error_text(result), (candidate.path,))
+    cause = outcome.internal_cause(result, outcome.error_text(result), candidate.sources)
     if cause is outcome.InternalCause.LINE_LIMIT:
         limit = harness.DEFAULT_LINE_LIMIT // 2**20
         return error(
             "internal error",
             f"{result.evaluator} printed a stderr line over the {limit} MiB line limit, "
             "which the target writes with `builtins.trace` or a warning\n\n"
-            f"{candidate.text}",
+            f"{candidate.shown}",
         )
     message = report.raw_message(evaluated) or report.status(evaluated)
     return error(
         "internal error",
-        f"{result.evaluator} blamed the generated module\n{message}\n\n{candidate.text}",
+        f"{result.evaluator} blamed the generated module\n{message}\n\n{candidate.shown}",
     )
 
 

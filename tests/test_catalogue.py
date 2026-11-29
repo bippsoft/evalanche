@@ -14,7 +14,7 @@ from catalogue import CAP_FACTOR, MAX_EXAMPLES, MIN_EXAMPLES, ROWS, Clean, Row, 
 
 @pytest.mark.parametrize("row", ROWS, ids=[row.case for row in ROWS])
 def test_row(row: Row, tmp_path):
-    row.expect.check(row, row.execute(), tmp_path)
+    row.expect.check(row, row.execute(workdir=tmp_path / "work"), tmp_path)
 
 
 def test_rows_are_measured():

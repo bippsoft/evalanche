@@ -214,8 +214,9 @@
                 touch $out
               '';
 
-          # Run the fuzz loop on the fixtures and the fixture catalogue
-          # under both evaluators and run the reproducers it prints. A
+          # Run the fuzz loop on the fixtures, the merge relations and the
+          # fixture catalogue under both evaluators and run the reproducers
+          # it prints. A
           # reproducer fetches the pinned nixpkgs by its NAR hash, so the
           # source is added to a private store first, under the name
           # `fetchTarball` gives it, and nothing is downloaded. `git` builds the `git+file` flake that stands in
@@ -235,6 +236,7 @@
                   root = ./.;
                   fileset = lib.fileset.unions [
                     ./tests/test_fuzz.py
+                    ./tests/test_merge.py
                     ./tests/catalogue.py
                     ./tests/test_catalogue.py
                     ./tests/fixtures/fuzz
@@ -257,7 +259,7 @@
                 printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
                 ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
                   store add --mode nar --name source ${nixpkgs}
-                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_fuzz.py tests/test_catalogue.py
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_fuzz.py tests/test_merge.py tests/test_catalogue.py
                 touch $out
               '';
 

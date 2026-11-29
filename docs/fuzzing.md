@@ -2,7 +2,9 @@
 
 `evalanche fuzz TARGET` runs the `valid-input` property against one target.
 The property holds when every generated configuration that passes its option
-types evaluates without a bug-candidate outcome. The decisions come from #9
+types evaluates without a bug-candidate outcome. `--property merge` runs the
+`merge` property with the same loop, which [docs/merge.md](merge.md)
+describes. The decisions come from #9
 for the loop, #14 for signatures and the report, #16 for outcome classes and
 limits, #39 for `--option` and #20 for the seed. The code is split across four
 modules.
@@ -13,6 +15,8 @@ modules.
   placeholder paths and signature ids.
 - **`src/evalanche/reproducer.py`**: the reproducer file.
 - **`src/evalanche/report.py`**: the human report and the JSON report.
+- **`src/evalanche/merge.py`**: the `merge` property, a subclass of the loop
+  with its own strategy, evaluation of two sides and signatures.
 
 ## Run
 
@@ -275,8 +279,8 @@ both back into the forms that it opens.
 
 ## Checks
 
-`checks.<system>.fuzz` runs `tests/test_fuzz.py` and `tests/test_catalogue.py`
-with a private store. The pinned nixpkgs source is added to that store under
+`checks.<system>.fuzz` runs `tests/test_fuzz.py`, `tests/test_merge.py` and
+`tests/test_catalogue.py` with a private store. The pinned nixpkgs source is added to that store under
 the name `source`, which is the path `fetchTarball` looks for, so the
 reproducers run offline in the sandbox.
 
@@ -328,7 +332,10 @@ The `valid-input` rows are `head-empty-list`, `int-overflow`,
 `out-of-memory`, `output-limit`, `differs`, `interrupt-throw`,
 `nixpkgs-module` and `internal-error`. The clean rows are `valid-input`, `coverage-gap` and
 `assertion`. The hints rows are `hint-reaches-bug`, `expect-silences`,
-`unused-expect` and `python-pair`.
+`unused-expect` and `python-pair`. The merge rows are
+`permute-reads-definitions`, `drop-losers-keep-losers`, `unwrap-if-leak-if`,
+`split-merge-order`, `push-down-prio`, and `merge/<relation>` for each of the
+five relations, and `docs/merge.md` lists them with their lib patches.
 
 Each row that finds something stores `first_find`, the worst first-find
 count over seeds 1 to 20, and `max_examples`, 4 times that count kept

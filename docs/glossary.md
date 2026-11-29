@@ -18,6 +18,7 @@ selection arrive in M2.
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
 [i35]: https://github.com/bippsoft/evalanche/issues/35
+[i42]: https://github.com/bippsoft/evalanche/issues/42
 
 ## Adding field
 
@@ -66,6 +67,12 @@ check for its runner's system. Settled in [#53][c53].
 
 A fixture module on which the fuzzer must report no signature. Settled in
 [#29][c29].
+
+## Co-winner
+
+A generated definition at the winner's priority that holds a copy or a share
+of the winner's value, so the position still merges to a valid value. Built
+in [#42][i42].
 
 ## Configuration isolation
 
@@ -252,6 +259,12 @@ signature `invalid value accepted`. Settled in [#17][c17].
 The reproducer `run` command, which applies configuration isolation outside
 evalanche. Settled in [#39][c39].
 
+## Lib patch
+
+An exact old line and new line applied to a copy of the pinned
+`lib/modules.nix` to plant a lib regression for a merge catalogue row. The
+row fails unless the old line occurs exactly once. Settled in [#29][c29].
+
 ## Lib root
 
 The canonical `lib` directory of the lib in use. Frames under it are never
@@ -272,6 +285,11 @@ Settled in [#40][c40].
 
 The target attribute that declares the lib root as a path, overriding
 detection. Settled in [#40][c40].
+
+## Loser
+
+A generated definition whose priority is strictly above the lowest generated
+priority at its position. `drop-losers` deletes it. Built in [#42][i42].
 
 ## Lowest generated priority
 
@@ -465,6 +483,14 @@ A `derivation` call that passes `package` checks and is never built. It varies
 `name` and `outputs` and includes or omits `meta.mainProgram`, and with
 `shellPath` set it also passes `shellPackage`. Settled in [#17][c17].
 
+## Success value
+
+The configuration of a successful evaluation walked by `success.nix` and
+printed with `--json`, which `merge` compares between sides. `_module` is
+dropped, a function becomes `{ "__function": true }`, a derivation prints as
+its `outPath` and a path as its text. Settled in [#18][c18], with the path
+rule from [#42][i42].
+
 ## Target
 
 The attrset that describes one module evaluation to fuzz. Targets come from
@@ -546,3 +572,8 @@ can require the matrix by one name. Settled in [#53][c53].
 
 The nixpkgs rev recorded in the header of `src/evalanche/constraints.py` and
 checked against `flake.lock`. Settled in [#23][c23].
+
+## Winner
+
+The first generated definition of a position, active and at the lowest
+generated priority, which holds the drawn value. Built in [#42][i42].

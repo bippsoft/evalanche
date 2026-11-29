@@ -12,6 +12,12 @@ runs with, its seed and `--max-examples`, and the result the run must give.
   the listed classes in `run.outcomes`.
 - **Stopping rows** exit 2 with the listed text on stderr.
 
+A merge row that needs a lib regression carries a lib patch, an exact old
+line and new line. The row copies `merge/` into its working directory,
+writes the pinned `lib/modules.nix` there with the line replaced, and fails
+unless the old line occurs exactly once, so a lib bump that moves a line
+fails by name. `merge/lib.nix` loads the patched copy.
+
 `first_find` is the worst first-find count over seeds 1 to 20, and
 `max_examples` is 4 times it, kept between 50 and 500. Clean rows run 200
 examples and have no first-find count. A generator change that makes a bug
@@ -26,8 +32,10 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,6 +101,7 @@ class Expected:
     lix_outcome: str | None = None
     type: str | None = None
     expected: str | None = None
+    relation: str | None = None
 
     def signature(self) -> Signature:
         return Signature(
@@ -104,6 +113,7 @@ class Expected:
             self.paths,
             lix_outcome=self.lix_outcome,
             type=self.type,
+            relation=self.relation,
         )
 
 
@@ -160,6 +170,7 @@ class Planted:
         assert got == want
         for expected, failure in zip(self.signatures, failures, strict=True):
             assert failure["id"] == expected.signature().id
+            assert failure["relation"] == expected.relation
             assert failure["foundBy"] == expected.found_by
             if expected.lix_outcome is not None:
                 assert failure["evaluators"]["lix"]["outcome"] == expected.lix_outcome
@@ -171,7 +182,7 @@ class Planted:
             codes = reproducer_codes(text, report, tmp_path)
             assert codes == expected.reproducer
         if self.layout is not None:
-            human = row.execute(json=False)
+            human = row.execute(json=False, workdir=tmp_path / "work")
             assert human.code == 1, human.stderr
             check_layout(human.stdout, self.layout)
 
@@ -222,6 +233,8 @@ class Row:
     max_examples: int = CLEAN_EXAMPLES
     first_find: int | None = None
     args: tuple[str, ...] = ()
+    # An exact old line and new line for the pinned `lib/modules.nix`.
+    lib_patch: tuple[str, str] | None = None
 
     def argv(
         self, *, json: bool = True, seed: int | None = None, max_examples: int | None = None
@@ -238,11 +251,47 @@ class Row:
             *self.target,
         ]
 
-    def execute(self, *, json: bool = True, extra: tuple[str, ...] = (), **kw) -> Run:
+    def execute(
+        self,
+        *,
+        json: bool = True,
+        extra: tuple[str, ...] = (),
+        workdir: Path | None = None,
+        **kw,
+    ) -> Run:
         argv = self.argv(json=json, **kw)
         argv[2:2] = extra
-        done = subprocess.run(argv, cwd=FIXTURES, capture_output=True, text=True, check=False)
+        cwd = self.prepare(workdir)
+        done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
         return Run(done.returncode, done.stdout, done.stderr)
+
+    def prepare(self, workdir: Path | None) -> Path:
+        """The directory the row runs in. A row with a lib patch runs in a
+        copy of `merge/` with the patched lib, and the others in the
+        fixture directory."""
+        if self.lib_patch is None:
+            return FIXTURES
+        if workdir is None:
+            workdir = Path(tempfile.mkdtemp(prefix="evalanche-catalogue-"))
+        root = Path(os.path.realpath(workdir))
+        root.mkdir(parents=True, exist_ok=True)
+        merge = root / "merge"
+        shutil.copytree(FIXTURES / "merge", merge, dirs_exist_ok=True)
+        (merge / "lib").mkdir(exist_ok=True)
+        (merge / "lib" / "modules.nix").write_text(patched_modules(self.case, *self.lib_patch))
+        lib = os.path.realpath(pinned_lib())
+        (merge / "pinned.nix").write_text(f'import (/. + "{lib}")\n')
+        return root
+
+
+def patched_modules(case: str, old: str, new: str) -> str:
+    """The pinned `lib/modules.nix` with the line `old` replaced by `new`."""
+    lines = (pinned_lib() / "modules.nix").read_text().split("\n")
+    count = lines.count(old)
+    assert count == 1, (
+        f"{case}: the patch line occurs {count} times in the pinned lib/modules.nix: {old!r}"
+    )
+    return "\n".join(new if line == old else line for line in lines)
 
 
 def signature_json(expected: Expected) -> dict:
@@ -746,4 +795,148 @@ HINT_ROWS = (
     ),
 )
 
-ROWS: tuple[Row, ...] = VALID_INPUT_ROWS + CLEAN_ROWS + HINT_ROWS
+# The merge rows from #29 and #42. Each runs one relation with
+# `--property merge.<relation>`.
+MERGE_LIB = ("-f", "merge/targets.nix")
+
+
+def violated(relation, option, definitions, reproducer=BOTH_1, **kw) -> Expected:
+    return Expected(
+        "merge",
+        "property-violated",
+        definitions,
+        reproducer,
+        option=option,
+        relation=relation,
+        expected="throws on CppNix 2.36.0 and Lix 2.95.4",
+        **kw,
+    )
+
+
+def merge_args(relation: str) -> tuple[str, ...]:
+    return ("--property", f"merge.{relation}")
+
+
+# The exact-line lib patches. Each old line occurs once in the pinned
+# `lib/modules.nix`.
+KEEP_LOSERS = (
+    "        values = concatMap (def: if getPrio def == highestPrio then [ (strip def) ] else [ ]) defs;",
+    "        values = concatMap (def: if getPrio def == highestPrio || getPrio def < 1500 then [ (strip def) ] else [ ]) defs;",
+)
+LEAK_IF = (
+    "        if def.condition == true then",
+    "        if def.condition == true || def.condition == false then",
+)
+NO_SUBMODULE_FLIP = (
+    "      merged = mergeModules prefix (reverseList (doCollect { }).modules);",
+    "      merged = mergeModules prefix ((if prefix == [ ] then reverseList else (modules: modules)) (doCollect { }).modules);",
+)
+FIRST_OPTION_OVERRIDE = (
+    "        pushDownContent (_: mkOverride cfg.priority) cfg.content",
+    "        pushDownContent (name: if name == builtins.head (builtins.attrNames cfg.content) then mkOverride cfg.priority else (value: value)) cfg.content",
+)
+
+MERGE_ROWS = (
+    Row(
+        "permute-reads-definitions",
+        ("planted/permute-reads-definitions.nix",),
+        Planted(
+            (
+                violated(
+                    "permute",
+                    "tally.firstKeys",
+                    ("tally = lib.mkIf true {", '  counts."" = 0;', "};", "tally.counts = { };"),
+                ),
+            ),
+            layout=(
+                (
+                    "merge.permute  property-violated",
+                    "   tally.firstKeys differs between base and permuted",
+                    "   option    tally.firstKeys",
+                    "   observed  base gives []",
+                    '   observed  permuted gives [""]',
+                    "   lix       same",
+                ),
+            ),
+        ),
+        args=merge_args("permute"),
+        first_find=206,
+        max_examples=500,
+    ),
+    Row(
+        "drop-losers-keep-losers",
+        (*MERGE_LIB, "drop-losers-keep-losers"),
+        Planted(
+            (
+                violated(
+                    "drop-losers",
+                    "service.hosts",
+                    ("service.hosts = lib.mkMerge [", "  [ ]", '  (lib.mkOverride 101 [ "" ])', "];"),
+                ),
+            )
+        ),
+        args=merge_args("drop-losers"),
+        lib_patch=KEEP_LOSERS,
+        first_find=23,
+        max_examples=92,
+    ),
+    Row(
+        "unwrap-if-leak-if",
+        (*MERGE_LIB, "unwrap-if-leak-if"),
+        Planted(
+            (violated("unwrap-if", "service.hosts", ('service.hosts = lib.mkIf false [ "" ];',)),)
+        ),
+        args=merge_args("unwrap-if"),
+        lib_patch=LEAK_IF,
+        first_find=8,
+        max_examples=50,
+    ),
+    Row(
+        "split-merge-order",
+        (*MERGE_LIB, "split-merge-order"),
+        Planted(
+            (
+                violated(
+                    "split-merge",
+                    "site.paths",
+                    ("site.paths = lib.mkMerge [", '  [ "" "" ]', '  [ " " ]', "];"),
+                ),
+            )
+        ),
+        args=merge_args("split-merge"),
+        lib_patch=NO_SUBMODULE_FLIP,
+        first_find=180,
+        max_examples=500,
+    ),
+    Row(
+        "push-down-prio",
+        (*MERGE_LIB, "push-down-prio"),
+        # The pushed `mkDefault` conflicts with the target's own, so the
+        # option comes from the frame of the rejected side.
+        Planted(
+            (
+                violated(
+                    "push-down",
+                    "server.port",
+                    ("server = lib.mkDefault {", '  host = "";', "  port = 0;", "};"),
+                ),
+            )
+        ),
+        args=merge_args("push-down"),
+        lib_patch=FIRST_OPTION_OVERRIDE,
+        first_find=167,
+        max_examples=500,
+    ),
+) + tuple(
+    # `clean/merge` stays clean under each relation, with element-level
+    # `mkIf false`, `mkForce` and `mkDefault` on `attrsOf (submodule ...)`.
+    Row(
+        f"merge/{relation}",
+        ("clean/merge.nix",),
+        Clean(Records(outcomes=frozenset({"success"}))),
+        args=merge_args(relation),
+    )
+    for relation in ("drop-losers", "permute", "split-merge", "unwrap-if", "push-down")
+)
+
+ROWS: tuple[Row, ...] = VALID_INPUT_ROWS + CLEAN_ROWS + HINT_ROWS + MERGE_ROWS

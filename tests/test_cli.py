@@ -92,7 +92,7 @@ def test_shared_flags_are_accepted():
     assert report["options"] == [{"name": "max-call-depth", "value": "5000"}]
 
 
-@pytest.mark.parametrize("name", ["merge", "merge.permute", "differential"])
+@pytest.mark.parametrize("name", ["differential"])
 def test_unbuilt_properties_are_not_implemented(name):
     result = evalanche("fuzz", "--property", name, "modules/port.nix")
     assert result.returncode == 2
@@ -110,6 +110,13 @@ def test_unknown_property_is_a_usage_error():
     result = evalanche("fuzz", "--property", "nope", "modules/port.nix")
     assert result.returncode == 2
     assert "unknown property `nope`" in result.stderr
+
+
+def test_unknown_merge_relation_is_a_usage_error():
+    result = evalanche("fuzz", "--property", "merge.order-independence", "modules/port.nix")
+    assert result.returncode == 2
+    assert "unknown merge relation `order-independence`" in result.stderr
+    assert "`permute`" in result.stderr
 
 
 def test_nix_bin_override(tmp_path):

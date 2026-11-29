@@ -7,8 +7,10 @@ two disagree.
 The project is at an early stage. The program reads targets, lists them,
 prints their option schema and fuzzes a target with the `valid-input`
 property, which reports every generated configuration that passes its types
-and still fails to evaluate. The `merge` and `differential` properties and
-`replay` are not implemented yet and exit with code `2`.
+and still fails to evaluate, and with the `merge` property, which reports
+definitions whose outcome changes when they are spread over modules or
+wrapped differently ([docs/merge.md](docs/merge.md)). The `differential`
+property and `replay` are not implemented yet and exit with code `2`.
 
 The terms used across the project are defined in the [glossary](docs/glossary.md).
 The JSON that describes a target's options is documented in [docs/schema.md](docs/schema.md).

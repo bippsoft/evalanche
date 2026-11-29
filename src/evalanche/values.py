@@ -13,6 +13,13 @@ file holds `target: <module>`, and the evaluation applies it to the target,
 so generated text is evaluated where `target` is bound. `write_modules`
 writes the files and returns their real paths as `generated_sources`, since
 a parse error names the file and not `_file`.
+
+The `merge` property (#18) adds the module-system wrappers `MkIf`,
+`MkMerge`, `MkOverride` and `MkOrder`, and `Module`, one generated module
+with its own `_file` index. The printer writes the named `lib.mk*` form when
+a priority or order matches one, so `MkOverride(50, v)` prints as
+`lib.mkForce v`. A drawn priority 100 or order 1000 has no name and prints
+in full, which keeps it apart from a definition without the wrapper.
 """
 
 from __future__ import annotations
@@ -148,11 +155,45 @@ class HintRef:
 
 @dataclass(frozen=True)
 class MkMerge:
-    """`lib.mkMerge [ ... ]` over two or more definitions. Invalid mode
-    draws one with values that differ, which a type merged by equality
+    """`lib.mkMerge [ ... ]` over one or more definitions. Invalid mode
+    draws one over two values that differ, which a type merged by equality
     refuses as conflicting definitions (#18)."""
 
     items: tuple[Value, ...]
+
+
+@dataclass(frozen=True)
+class MkIf:
+    """`lib.mkIf <condition> <content>` with a literal condition."""
+
+    condition: bool
+    content: Value
+
+
+@dataclass(frozen=True)
+class MkOverride:
+    """`lib.mkOverride <priority> <content>`, priority 0 to 9999."""
+
+    priority: int
+    content: Value
+
+
+@dataclass(frozen=True)
+class MkOrder:
+    """`lib.mkOrder <priority> <content>`, priority 0 to 9999."""
+
+    priority: int
+    content: Value
+
+
+@dataclass(frozen=True)
+class Module:
+    """One generated module, its definitions and the index of its `_file`.
+    Modules that `merge.split-merge` splits from one module keep its
+    index."""
+
+    file: int
+    config: Attrs
 
 
 @dataclass(frozen=True)
@@ -188,8 +229,22 @@ Value = (
     | HintRef
     | NixText
     | MkMerge
+    | MkIf
+    | MkOverride
+    | MkOrder
     | NearMiss
 )
+
+# The named forms of `lib.mkOverride` and `lib.mkOrder` in the pinned lib.
+OVERRIDE_NAMES = {
+    10: "lib.mkVMOverride",
+    50: "lib.mkForce",
+    60: "lib.mkImageMediaOverride",
+    1000: "lib.mkDefault",
+    1500: "lib.mkOptionDefault",
+}
+ORDER_NAMES = {500: "lib.mkBefore", 1500: "lib.mkAfter"}
+WRAPPERS = (MkMerge, MkIf, MkOverride, MkOrder)
 
 
 def string(text: str) -> str:
@@ -252,7 +307,7 @@ def _atomic(value: Value) -> bool:
     text and `elemAt` hint references print their own parentheses."""
     if isinstance(value, NearMiss):
         return _atomic(value.value)
-    return not isinstance(value, Lambda | StubDerivation | MkMerge)
+    return not isinstance(value, Lambda | StubDerivation | MkMerge | MkIf | MkOverride | MkOrder)
 
 
 def _scalar(value: Value) -> bool:
@@ -326,11 +381,21 @@ def _print(value: Value, level: int) -> str:
         case HintRef(base, index):
             return hint_ref(base, index)
         case MkMerge(items):
-            parts = " ".join(
+            parts = [
                 _print(v, level + 1) if _atomic(v) else f"({_print(v, level + 1)})"
                 for v in items
-            )
-            return f"lib.mkMerge [ {parts} ]"
+            ]
+            if all(_scalar(v) for v in items):
+                return "lib.mkMerge [ " + " ".join(parts) + " ]"
+            return "lib.mkMerge [\n" + "".join(f"{inner}{p}\n" for p in parts) + f"{pad}]"
+        case MkIf(condition, content):
+            return f"lib.mkIf {'true' if condition else 'false'} {_argument(content, level)}"
+        case MkOverride(priority, content):
+            name = OVERRIDE_NAMES.get(priority, f"lib.mkOverride {priority}")
+            return f"{name} {_argument(content, level)}"
+        case MkOrder(priority, content):
+            name = ORDER_NAMES.get(priority, f"lib.mkOrder {priority}")
+            return f"{name} {_argument(content, level)}"
         case NearMiss(inner, _):
             return _print(inner, level)
         case NixText(text):
@@ -338,6 +403,13 @@ def _print(value: Value, level: int) -> str:
                 return f"(\n{inner}{text}\n{pad})"
             return f"({text})"
     raise TypeError(f"not a value tree node: {value!r}")
+
+
+def _argument(value: Value, level: int) -> str:
+    """`value` as a function argument, in parentheses unless it is one
+    token or a bracketed form."""
+    text = _print(value, level)
+    return text if _atomic(value) else f"({text})"
 
 
 def _stub(stub: StubDerivation) -> str:
@@ -383,22 +455,24 @@ def has_text(value: Value) -> bool:
             return has_text(body) or (if_null is not None and has_text(if_null))
         case MkMerge(items):
             return any(has_text(v) for v in items)
+        case MkIf(_, content) | MkOverride(_, content) | MkOrder(_, content):
+            return has_text(content)
         case NearMiss(inner, _):
             return has_text(inner)
     return False
 
 
-def has_merge(value: Value) -> bool:
-    """Whether `value` holds a `MkMerge` node, which needs `lib`."""
+def has_wrapper(value: Value) -> bool:
+    """Whether `value` holds a `lib.mk*` wrapper, which needs `lib`."""
     match value:
-        case MkMerge():
+        case MkMerge() | MkIf() | MkOverride() | MkOrder():
             return True
         case List(items):
-            return any(has_merge(v) for v in items)
+            return any(has_wrapper(v) for v in items)
         case Attrs(items):
-            return any(has_merge(v) for _, v in items)
+            return any(has_wrapper(v) for _, v in items)
         case NearMiss(inner, _):
-            return has_merge(inner)
+            return has_wrapper(inner)
     return False
 
 
@@ -415,7 +489,7 @@ def module_expression(config: Attrs, index: int, level: int = 0) -> str:
     """A generated module holding `config`, marked with `_file`. The module
     is a function of its module arguments. When a hint value carries Nix
     text, the module names `config`, `lib` and `pkgs` so that the text can
-    read them. A `mkMerge` near miss makes the module name `lib`. Module
+    read them. A `lib.mk*` wrapper makes the module name `lib`. Module
     arguments are passed lazily, so a target without `pkgs` fails only
     when the text uses it."""
     pad = INDENT * level
@@ -423,7 +497,7 @@ def module_expression(config: Attrs, index: int, level: int = 0) -> str:
     body = _print(config, level + 1)
     if has_text(config):
         args = "{ config, lib, pkgs, ... }"
-    elif has_merge(config):
+    elif has_wrapper(config):
         args = "{ lib, ... }"
     else:
         args = "{ ... }"
@@ -439,16 +513,20 @@ def module_text(config: Attrs, index: int) -> str:
     return f"target:\n{module_expression(config, index)}\n"
 
 
-def write_modules(directory: Path, configs: Sequence[Attrs]) -> tuple[str, ...]:
+def write_modules(
+    directory: Path, configs: Sequence[Attrs], files: Sequence[int] | None = None
+) -> tuple[str, ...]:
     """Write one generated module per config into `directory` and return
     the real path of each file, in order. These paths are the
-    `generated_sources` of an evaluation."""
+    `generated_sources` of an evaluation. `files` holds the `_file` index
+    of each module, its position by default."""
     root = Path(os.path.realpath(directory))
     root.mkdir(parents=True, exist_ok=True)
     paths = []
     for index, config in enumerate(configs):
         path = root / f"generated-{index}.nix"
-        path.write_text(module_text(config, index), encoding="utf-8")
+        file = index if files is None else files[index]
+        path.write_text(module_text(config, file), encoding="utf-8")
         paths.append(str(path))
     return tuple(paths)
 

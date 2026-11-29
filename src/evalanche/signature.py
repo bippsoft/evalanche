@@ -12,6 +12,10 @@ that depend on the class.
   defines, with `<name>` and `*` placeholders.
 - **Cross-check**: a `differential` signature records the CppNix and Lix
   classes beside the components of the signature that found it.
+- **Merge relations**: a `property-violated` verdict of `merge` (#18) signs
+  with the relation name and one option path in placeholder form, the
+  deepest declared option that holds the first differing value path, or
+  the option frame of the failing side.
 - **Invalid mode**: a candidate holding a near miss that evaluates without
   error is the property verdict `invalid-accepted` (#16). It signs with the
   message `invalid value accepted`, the near miss's option path in
@@ -25,6 +29,7 @@ display handle only.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import hashlib
 import os
@@ -42,7 +47,9 @@ from evalanche.values import Attrs, List, NearMiss, Value
 SCHEME = 2
 
 VALID_INPUT = "valid-input"
+MERGE = "merge"
 DIFFERENTIAL = "differential"
+PROPERTY_VIOLATED = "property-violated"
 INVALID_ACCEPTED = "invalid-accepted"
 INVALID_MESSAGE = "invalid value accepted"
 # A list element in a module-system location, as `listOf` names it.
@@ -259,6 +266,21 @@ class Placeholders:
                         return self._type(child, segments)
         return segments
 
+    def declared(self, path: tuple[str | int, ...]) -> tuple[str | None, tuple[str, ...]]:
+        """The deepest declared option holding the value path `path`, in
+        placeholder form, and the concrete attribute path down to it.
+
+        An `attrsOf` key counts as an option level, as `<name>` does in
+        lib. A list element counts only through a submodule option below
+        it, and the concrete path stops at the list, since a reproducer
+        compares the list whole. The option is None outside every
+        declared option."""
+        walk = _Declared(self.analysis)
+        walk.options(self.analysis.options, self.analysis.freeform, tuple(path), (), ())
+        if walk.shown is None:
+            return None, ()
+        return coverage.show_path(walk.shown), walk.concrete
+
     def defined(self, config: Attrs) -> list[str]:
         """The sorted declared option paths that `config` defines, with
         placeholders for attrset keys and list elements."""
@@ -310,6 +332,64 @@ class Placeholders:
                     self._inside(nested["elemType"], item, (*path, "*"), out)
             case ("nullOr" | "unique"), _:
                 self._inside(nested["elemType"], value, path, out)
+
+
+class _Declared:
+    """Walks a value path down the schema for `Placeholders.declared`."""
+
+    def __init__(self, analysis: Analysis):
+        self.analysis = analysis
+        self.shown: tuple[str, ...] | None = None
+        self.concrete: tuple[str, ...] = ()
+        self.listed = False
+
+    def boundary(self, shown: tuple[str, ...], concrete: tuple[str, ...]) -> None:
+        self.shown = shown
+        if not self.listed:
+            self.concrete = concrete
+
+    def options(self, options, freeform, rest, shown, concrete) -> None:
+        names = tuple(rest[: next((i for i, s in enumerate(rest) if isinstance(s, int)), len(rest))])
+        for o in sorted(options, key=lambda o: -len(o.path)):
+            if names[: len(o.path)] == o.path:
+                here = (*shown, *o.path)
+                self.boundary(here, (*concrete, *o.path))
+                self.type(o.type, rest[len(o.path) :], here, (*concrete, *o.path))
+                return
+        if freeform is not None and names:
+            self.type(freeform, rest, shown, concrete)
+
+    def type(self, type_id: str, rest, shown, concrete) -> None:
+        if not rest:
+            return
+        analysis = self.analysis
+        kind = analysis.kinds[type_id]
+        if kind == HINTED:
+            kind = analysis.base_kinds[type_id]
+        nested = analysis.node(type_id).get("nested") or {}
+        match kind:
+            case "attrsOf" | "lazyAttrsOf" if isinstance(rest[0], str):
+                payload = analysis.node(type_id).get("payload") or {}
+                here = (*shown, f"<{payload.get('placeholder') or 'name'}>")
+                self.boundary(here, (*concrete, rest[0]))
+                self.type(nested["elemType"], rest[1:], here, (*concrete, rest[0]))
+            case "listOf" if isinstance(rest[0], int):
+                self.listed = True
+                self.type(nested["elemType"], rest[1:], (*shown, "*"), concrete)
+            case "submodule":
+                payload = analysis.node(type_id).get("payload") or {}
+                if payload.get("shorthandOnlyDefinesConfig") is False:
+                    return
+                self.options(
+                    analysis.sub_options(type_id), nested.get("freeformType"), rest, shown, concrete
+                )
+            case "nullOr" | "unique":
+                self.type(nested["elemType"], rest, shown, concrete)
+            case "either" | "coercedTo":
+                for child in nested.values():
+                    if analysis.kinds[child] in ("submodule", "attrsOf", "lazyAttrsOf", "listOf"):
+                        self.type(child, rest, shown, concrete)
+                        return
 
 
 @dataclass(frozen=True)
@@ -429,12 +509,19 @@ class Signature:
     lix_outcome: str | None = None
     # The refusing type of an `invalid-accepted` verdict.
     type: str | None = None
+    # The merge relation of a `property-violated` verdict.
+    relation: str | None = None
 
     def components(self) -> list[tuple[str, str]]:
-        out = [("property", self.property), ("outcome", self.outcome)]
+        out = [("property", self.property)]
+        if self.relation is not None:
+            out.append(("relation", self.relation))
+        out.append(("outcome", self.outcome))
         if self.lix_outcome is not None:
             out.append(("lixOutcome", self.lix_outcome))
-        if self.type is not None:
+        if self.relation is not None:
+            out.append(("option", self.option or ""))
+        elif self.type is not None:
             out += [
                 ("message", self.message or ""),
                 ("option", self.option or ""),
@@ -516,6 +603,7 @@ class Signer:
             found.paths,
             lix_outcome=str(lix),
             type=found.type,
+            relation=found.relation,
         )
 
     def type_text(self, mark: Mark) -> str:
@@ -535,3 +623,15 @@ class Signer:
             option=mark.path,
             type=self.type_text(mark),
         )
+
+    def under(self, signature: Signature, prop: str) -> Signature:
+        """`signature` filed under the property `prop`."""
+        return dataclasses.replace(signature, property=prop)
+
+    def violated(self, relation: str, option: str | None) -> Signature:
+        """The `property-violated` verdict of a merge relation."""
+        return Signature(MERGE, PROPERTY_VIOLATED, option=option, relation=relation)
+
+    def frame_option(self, result: RawResult) -> str | None:
+        """The option of the innermost option frame, in placeholder form."""
+        return self.placeholders.option(option_frame(result))
