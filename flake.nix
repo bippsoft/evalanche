@@ -116,6 +116,8 @@
         pkgs:
         let
           evalanche = self.packages.${pkgs.stdenv.hostPlatform.system}.evalanche;
+          # Checks that read the host store, which the darwin sandbox denies.
+          hostStore = lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { __noChroot = true; };
         in
         {
           inherit evalanche;
@@ -334,55 +336,64 @@
                 touch $out
               '';
 
-          # The harness and outcome tests run both evaluators. They read the host store
-          # and need only a state directory of their own.
           # Draw generated modules for every fixture schema and check under
           # both evaluators that each value passes its type. The evaluations
           # read the host store and need only a state directory of their own.
+          # The darwin sandbox denies the evaluators the host store, which
+          # they `stat` on opening, so this and `harness` run outside it on
+          # darwin, which needs `sandbox = relaxed`.
           strategies =
             pkgs.runCommand "evalanche-strategies"
-              {
-                nativeBuildInputs = [
-                  (pkgs.python3.withPackages (ps: [
-                    (ps.toPythonModule evalanche)
-                    ps.pytest
-                  ]))
-                ];
-                src = lib.fileset.toSource {
-                  root = ./.;
-                  fileset = lib.fileset.unions [
-                    ./tests/test_strategies.py
-                    ./tests/strategies
-                    ./tests/schema/fixtures
-                    ./tests/constraints/fixture.nix
+              (
+                hostStore
+                // {
+                  nativeBuildInputs = [
+                    (pkgs.python3.withPackages (ps: [
+                      (ps.toPythonModule evalanche)
+                      ps.pytest
+                    ]))
                   ];
-                };
-                env = evaluatorEnv pkgs;
-              }
+                  src = lib.fileset.toSource {
+                    root = ./.;
+                    fileset = lib.fileset.unions [
+                      ./tests/test_strategies.py
+                      ./tests/strategies
+                      ./tests/schema/fixtures
+                      ./tests/constraints/fixture.nix
+                    ];
+                  };
+                  env = evaluatorEnv pkgs;
+                }
+              )
               ''
                 export NIX_STATE_DIR=$TMPDIR/state
                 python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_strategies.py
                 touch $out
               '';
 
+          # The harness and outcome tests run both evaluators. They read the
+          # host store and need only a state directory of their own.
           harness =
             pkgs.runCommand "evalanche-harness"
-              {
-                nativeBuildInputs = [
-                  (pkgs.python3.withPackages (ps: [
-                    (ps.toPythonModule evalanche)
-                    ps.pytest
-                  ]))
-                ];
-                src = lib.fileset.toSource {
-                  root = ./.;
-                  fileset = lib.fileset.unions [
-                    ./tests/test_harness.py
-                    ./tests/test_outcome.py
+              (
+                hostStore
+                // {
+                  nativeBuildInputs = [
+                    (pkgs.python3.withPackages (ps: [
+                      (ps.toPythonModule evalanche)
+                      ps.pytest
+                    ]))
                   ];
-                };
-                env = evaluatorEnv pkgs;
-              }
+                  src = lib.fileset.toSource {
+                    root = ./.;
+                    fileset = lib.fileset.unions [
+                      ./tests/test_harness.py
+                      ./tests/test_outcome.py
+                    ];
+                  };
+                  env = evaluatorEnv pkgs;
+                }
+              )
               ''
                 export NIX_STATE_DIR=$TMPDIR/state
                 python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_harness.py $src/tests/test_outcome.py

@@ -95,12 +95,14 @@ jobs:
             system: aarch64-linux
             fuzz-timeout: 10
             nix-config: ""
-          # Nix leaves the sandbox off on macOS unless told, and the checks
-          # were measured inside it.
+          # Nix leaves the sandbox off on macOS unless told. The sandbox is
+          # relaxed rather than strict, since `harness` and `strategies` read
+          # the host store and set `__noChroot` on darwin, which a strict
+          # sandbox refuses. Every other check stays sandboxed.
           - runner: macos-15
             system: aarch64-darwin
             fuzz-timeout: 16
-            nix-config: sandbox = true
+            nix-config: sandbox = relaxed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,7 +193,7 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl restart nix-daemon.socket nix-daemon.service
           for attempt in $(seq 1 30); do
-            if nix store info; then
+            if nix --extra-experimental-features nix-command store ping; then
               exit 0
             fi
             echo "attempt $attempt: no answer from the daemon"
