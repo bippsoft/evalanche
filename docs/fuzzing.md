@@ -267,6 +267,12 @@ CppNix 2.36.0 gives a remote flake it has not fetched before a store path
 without writing it to the store, so loading runs `nix flake prefetch` on the
 locked ref. Evaluations still read the `path:` ref of the store copy.
 
+Loading also reads the `store` setting of the caller configuration with the
+pinned CppNix client, and every evaluation gets it as `--store` unless it is
+`auto`. CppNix 2.36.0 prints `local?root=X` back as `local://?root=X` and a
+bare path as `local:///path`, and Lix 2.95.4 opens neither, so loading turns
+both back into the forms that it opens.
+
 ## Checks
 
 `checks.<system>.fuzz` runs `tests/test_fuzz.py` and `tests/test_catalogue.py`
@@ -319,8 +325,8 @@ hints case runs as it is and with `--no-hints`, at the same seed.
 
 The `valid-input` rows are `head-empty-list`, `int-overflow`,
 `target-rejection`, `missing-attr`, `timeout`, `stack-overflow`,
-`out-of-memory`, `output-limit`, `differs`, `interrupt-throw` and
-`internal-error`. The clean rows are `valid-input`, `coverage-gap` and
+`out-of-memory`, `output-limit`, `differs`, `interrupt-throw`,
+`nixpkgs-module` and `internal-error`. The clean rows are `valid-input`, `coverage-gap` and
 `assertion`. The hints rows are `hint-reaches-bug`, `expect-silences`,
 `unused-expect` and `python-pair`.
 
@@ -332,6 +338,12 @@ repeated candidate costs no evaluation, so rows whose candidates repeat read
 faster than the evaluator. The script is not part of `nix flake check`.
 
     nix develop -c python3 tests/seed_catalogue.py [CASE ...]
+
+`nixpkgs-module` fuzzes `nixos/modules/testing/service-runner.nix` of the
+pinned nixpkgs as path shorthand, so its root lies inside the nixpkgs tree
+and outside the lib root. A `systemd.services` entry makes the module read
+`pkgs`, which shorthand does not provide. The signature is at
+`service-runner.nix:9`, and the frames in `lib/modules.nix` are left out.
 
 The `out-of-memory` reproducer runs under the heap cap from its `run` line,
 so CppNix aborts with SIGABRT and Lix exits 1. The output limit and the

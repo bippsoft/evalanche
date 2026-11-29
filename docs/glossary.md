@@ -16,6 +16,7 @@ selection arrive in M2.
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
+[c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 
 ## Adding field
@@ -55,6 +56,11 @@ types to bounds or rules, strategy parameters and near misses. It covers
 
 One entry of `tests/catalogue.py`, holding a case's arguments, seed, example
 cap, worst first-find count and expected result. Settled in [#29][c29].
+
+## Check job
+
+One `Checks` matrix entry of the `Build` workflow, which builds every flake
+check for its runner's system. Settled in [#53][c53].
 
 ## Clean case
 
@@ -166,6 +172,12 @@ The run-owned directory that generated path values point into. It holds a
 file, a subdirectory, a name with a space, and one path that does not exist.
 Settled in [#17][c17].
 
+## Fuzz step timeout
+
+The step `timeout-minutes` on the `fuzz` build of a check job, twice the
+`fuzz` budget for its platform, so that only a hang fails the step. Settled
+in [#53][c53].
+
 ## Generated module
 
 A module that holds generated definitions, marked with
@@ -196,6 +208,27 @@ derivation or a function in a hint is used as the exact Nix value. Settled in
 
 The merged hints of a target, its `--hints` files and its Python file. A later
 `--hints` file wins per key. Settled in [#19][c19].
+
+## Host daemon
+
+The Nix daemon installed on a runner, CppNix or Lix, that target loading and
+read-only evaluations reach when the store is `auto`. Settled in
+[#53][c53].
+
+## Host job
+
+One `Host` matrix entry of the `Build` workflow, which runs the test suite
+outside the sandbox against a host daemon. Settled in [#53][c53].
+
+## Host test
+
+A test enabled by `EVALANCHE_HOST=1` that needs a real host, such as a
+systemd user manager or a host `store =` setting. Settled in [#53][c53].
+
+## Input update pull request
+
+The monthly lock update, opened by the maintenance App and expected to fail
+`constraints` and `version`. Settled in [#53][c53].
 
 ## Internal error
 
@@ -500,6 +533,11 @@ the fixed settings on both evaluators. Settled in [#39][c39].
 The Python representation of a generated value, rendered to Nix text by a
 single printer. Its nodes cover `null`, bool, int, float, string, path literal,
 list, attrset, lambda and stub derivation. Settled in [#17][c17].
+
+## Verdict job
+
+A job that passes only when its matrix succeeded, so that branch protection
+can require the matrix by one name. Settled in [#53][c53].
 
 ## Verified rev
 

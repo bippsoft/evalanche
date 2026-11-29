@@ -1,0 +1,130 @@
+name: Update Inputs
+# A monthly flake.lock update, raised as a pull request on the update-inputs
+# branch. It is opened and tested, never merged by the workflow. The pull
+# request is expected to fail the `constraints` and `version` checks, since
+# both pin the nixpkgs rev and the evaluator versions. The maintainer who
+# lands it reruns the probes, updates `VERIFIED_REV`, the version lines and
+# any catalogue counts that move, and signs the result. build.yml skips its
+# signature job for this branch.
+#
+# Events raised by the default GITHUB_TOKEN do not start workflow runs, so a
+# pull request it opens never runs build.yml. The token comes instead from
+# the maintenance GitHub App, minted per run by
+# actions/create-github-app-token, scoped to this repository with write on
+# Contents and Pull requests. Its client ID is the MAINTENANCE_CLIENT_ID
+# secret and its private key the MAINTENANCE_SECRET secret. Only the step
+# that pushes and opens the pull request sees it. Without the secrets the
+# workflow falls back to GITHUB_TOKEN and says in the run summary that the
+# pull request arrived untested.
+on:
+  schedule:
+    - cron: "0 5 1 * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  update:
+    name: Update flake inputs
+    runs-on: ubuntu-24.04
+    # The fallback GITHUB_TOKEN needs both to push the branch and open the
+    # pull request.
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      # The `secrets` context is not available in a step-level `if`.
+      HAS_DEDICATED_TOKEN: ${{ secrets.MAINTENANCE_CLIENT_ID != '' && secrets.MAINTENANCE_SECRET != '' }}
+      BRANCH: update-inputs
+      TITLE: Update Flake Inputs.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      # nixos-unstable advances once the Linux jobs on Hydra pass, while
+      # nixpkgs-unstable also waits for the darwin jobs. A rev ahead of the
+      # darwin channel can miss its aarch64-darwin binaries on
+      # cache.nixos.org. This step moves nixpkgs to the merge base of the two
+      # channels, the newest commit both have reached, and never moves it
+      # backwards. The lock keeps nixos-unstable as the branch it tracks.
+      # Every other root input is then updated as usual.
+      - name: Update flake.lock
+        id: lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node=$(jq -r '.nodes.root.inputs.nixpkgs' flake.lock)
+          locked=$(jq -r --arg n "$node" '.nodes[$n].locked.rev' flake.lock)
+          original=$(jq -c --arg n "$node" '.nodes[$n].original' flake.lock)
+          target=$(gh api repos/NixOS/nixpkgs/compare/nixos-unstable...nixpkgs-unstable --jq .merge_base_commit.sha)
+          status=$(gh api "repos/NixOS/nixpkgs/compare/$locked...$target" --jq .status)
+          if [ "$status" = ahead ]; then
+            nix flake lock --override-input nixpkgs "github:NixOS/nixpkgs/$target"
+            node=$(jq -r '.nodes.root.inputs.nixpkgs' flake.lock)
+            jq --arg n "$node" --argjson o "$original" '.nodes[$n].original = $o' flake.lock > flake.lock.new
+            mv flake.lock.new flake.lock
+            pin="nixpkgs moves from ${locked:0:7} to ${target:0:7}, the newest commit that both nixos-unstable and nixpkgs-unstable have reached."
+          else
+            pin="nixpkgs stays at ${locked:0:7}, since the newest commit both channels have reached is not ahead of it."
+          fi
+          others=$(jq -r '.nodes.root.inputs | keys[] | select(. != "nixpkgs")' flake.lock)
+          if [ -n "$others" ]; then
+            # shellcheck disable=SC2086
+            nix flake update $others
+          fi
+          {
+            echo "body<<EOF"
+            echo "$pin"
+            echo
+            echo "The \`constraints\` and \`version\` checks are expected to fail until \`VERIFIED_REV\`, the version lines and any catalogue counts that move are updated."
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          if git diff --quiet flake.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mint an App token
+        id: app-token
+        if: steps.lock.outputs.changed == 'true' && env.HAS_DEDICATED_TOKEN == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.MAINTENANCE_CLIENT_ID }}
+          private-key: ${{ secrets.MAINTENANCE_SECRET }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Push the branch and open the pull request
+        if: steps.lock.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          BODY: ${{ steps.lock.outputs.body }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git -c user.name='github-actions[bot]' \
+            -c user.email='github-actions[bot]@users.noreply.github.com' \
+            commit -m "$TITLE" -m "$BODY" flake.lock
+          git push --force "https://x-access-token:$GH_TOKEN@github.com/$REPOSITORY" "HEAD:refs/heads/$BRANCH"
+          if [ -z "$(gh pr list --repo "$REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --repo "$REPOSITORY" --head "$BRANCH" --base main --title "$TITLE" --body "$BODY"
+          fi
+      - name: Warn when running without a dedicated token
+        if: steps.lock.outputs.changed == 'true' && env.HAS_DEDICATED_TOKEN != 'true'
+        run: |
+          {
+            echo "### This pull request has no checks attached"
+            echo
+            echo "It was opened with the default \`GITHUB_TOKEN\`, and events raised"
+            echo "by that token do not start workflow runs. \`build.yml\` has not run,"
+            echo "so the required checks will never report."
+            echo
+            echo "Close and reopen the pull request to attach a run, or add the"
+            echo "\`MAINTENANCE_CLIENT_ID\` and \`MAINTENANCE_SECRET\` secrets so"
+            echo "future updates arrive tested."
+          } >> "$GITHUB_STEP_SUMMARY"

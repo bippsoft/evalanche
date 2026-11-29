@@ -1,0 +1,17 @@
+# Every action in .github/workflows is pinned to a commit sha, and a pin that
+# nothing moves goes stale. Dependabot raises the bumps as pull requests,
+# which run the same checks as any other change. flake.lock is not covered
+# here, since update-inputs.yml handles it. The signature job in build.yml
+# is skipped for the dependabot/* branches, and the maintainer who lands a
+# bump signs it.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      actions:
+        patterns:
+          - "*"

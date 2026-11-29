@@ -120,6 +120,12 @@ evaluators, compares the `lib.types` names with the table's type list, and
 evaluates `check` at each row's bounds and near misses. After a nixpkgs bump
 that changes no row, only `VERIFIED_REV` and the header need the new rev.
 
+`tests/test_host.py` runs only with `EVALANCHE_HOST=1`, since it needs a
+real host. It runs both evaluators under `cgroup_wrapper` past a 256 MiB
+`MemoryMax`, which needs a systemd user manager on Linux, and checks that a
+host `store =` setting and `NIX_REMOTE` reach every evaluation as `--store`.
+`CONTRIBUTING.md` describes how CI runs it.
+
 The evaluator `bin` directories are passed in `EVALANCHE_CPPNIX_BIN` and
 `EVALANCHE_LIX_BIN`.
 

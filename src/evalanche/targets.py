@@ -380,7 +380,19 @@ def effective_store(evaluator: Evaluator) -> str | None:
     if result.returncode != 0:
         raise TargetError(f"cannot read the `store` setting\n{result.stderr.strip()}")
     store = result.stdout.strip()
-    return None if store in ("", "auto") else store
+    return None if store in ("", "auto") else portable_store_url(store)
+
+
+def portable_store_url(url: str) -> str:
+    """`url` in a form that both evaluators open.
+
+    CppNix 2.36.0 prints `local?root=X` back as `local://?root=X` and a
+    bare path as `local:///path`, and Lix 2.95.4 opens neither.
+    """
+    if not url.startswith("local://"):
+        return url
+    rest = url.removeprefix("local://")
+    return rest if rest.startswith("/") else f"local{rest}"
 
 
 def load(evaluator: Evaluator, target: Target) -> LoadedTarget:

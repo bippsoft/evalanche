@@ -24,13 +24,14 @@ expectation classes here without changing the test.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import signal
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from evalanche.evaluators import EVALUATORS
+from evalanche.evaluators import EVALUATORS, pinned_lib
 from evalanche.signature import Signature
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fuzz"
@@ -332,6 +333,21 @@ def by_paths(outcome, paths, definitions, reproducer, **kw) -> Expected:
     return Expected("valid-input", outcome, definitions, reproducer, paths=paths, **kw)
 
 
+# A module of the pinned nixpkgs tree, as path shorthand. Its root lies
+# inside the nixpkgs tree and outside the lib root, so its frames stay target
+# frames while the frames in `lib` are left out (#50).
+SERVICE_RUNNER = pinned_lib().parent / "nixos" / "modules" / "testing" / "service-runner.nix"
+# The message names the module file. Store paths are normalised before the
+# target root, so the file reads `<store-path>` when the pinned tree lies in
+# the evaluators' store and `<root>/service-runner.nix` under the private
+# store of the `fuzz` check.
+SERVICE_RUNNER_FILE = (
+    "<store-path>"
+    if str(SERVICE_RUNNER).startswith(os.environ.get("NIX_STORE_DIR", "/nix/store").rstrip("/") + "/")
+    else "<root>/service-runner.nix"
+)
+
+
 # The cross-check signature of `differs`, which its CppNix signature
 # names in the `lix` line.
 DIFFERS_CROSS_CHECK = Expected(
@@ -583,6 +599,24 @@ VALID_INPUT_ROWS = (
             )
         ),
         first_find=12,
+        max_examples=50,
+),
+    Row(
+        "nixpkgs-module",
+        (str(SERVICE_RUNNER),),
+        Planted(
+            (
+                eval_error(
+                    f"evalanche target error: module `{SERVICE_RUNNER_FILE}` needs the argument "
+                    "`pkgs`, which the path shorthand does not provide. Write a target "
+                    "file that sets `specialArgs.pkgs` and run it with `-f FILE NAME`.",
+                    "systemd.services.<name>.runner",
+                    "service-runner.nix:9",
+                    ('systemd.services."".runner = null;',),
+                ),
+            )
+        ),
+        first_find=4,
         max_examples=50,
 ),
     Row(

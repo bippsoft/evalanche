@@ -1,0 +1,235 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# A newer push to a pull request replaces the run before it. A run on main is
+# never cancelled, since each commit there gets a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+defaults:
+  run:
+    shell: bash
+jobs:
+  # Every commit that reaches main carries a signature from a key tracked
+  # under keys/. A push is checked over the commits it adds, and a pull
+  # request from a branch of this repository over its own commits. A fork
+  # cannot sign with a maintainer key, so the job is skipped there, and the
+  # maintainer who lands the change signs it. The same holds for the
+  # branches that Dependabot and update-inputs.yml push. The push to main is
+  # still checked, so an unsigned commit cannot land unnoticed.
+  signatures:
+    name: Commit signatures
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != 'update-inputs' && !startsWith(github.head_ref, 'dependabot/'))
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify commit signatures
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          GNUPGHOME="$(mktemp -d)"
+          export GNUPGHOME
+          gpg --batch --quiet --import keys/*.asc
+          # The primary fingerprints of the tracked keys. A commit passes only
+          # when its signature is good and comes from one of them.
+          allowed="$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "pub" {want = 1; next} want && $1 == "fpr" {print $10; want = 0}')"
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push)
+              if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ]; then
+                range="$PUSH_AFTER~1..$PUSH_AFTER"
+              else
+                range="$PUSH_BEFORE..$PUSH_AFTER"
+              fi
+              ;;
+            *) range="$PUSH_AFTER~1..$PUSH_AFTER" ;;
+          esac
+          status=0
+          count=0
+          while read -r commit state primary; do
+            count=$((count + 1))
+            # G is a good signature, U a good one from a key with no trust
+            # set, which is every key in a keyring made a moment ago.
+            if [ "$state" != G ] && [ "$state" != U ]; then
+              echo "::error::$commit has no good signature (status $state)"
+              status=1
+            elif ! printf '%s\n' "$allowed" | grep -qxF "$primary"; then
+              echo "::error::$commit is signed by $primary, which is not a key in keys/"
+              status=1
+            fi
+          done < <(git log --format='%H %G? %GP' "$range")
+          echo "checked $count commits in $range"
+          exit "$status"
+
+  # Every flake check on each supported system. `fuzz` is built on its own
+  # with a step timeout of twice its budget, 5 minutes on Linux and 8 on
+  # macOS, so that only a hang fails the step. Its build inputs are realised
+  # first, so the timeout counts the check alone and not the closure fetch.
+  # `nix flake check` then builds the rest and finds `fuzz` in the store.
+  checks:
+    name: Checks (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
+            fuzz-timeout: 10
+            nix-config: ""
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+            fuzz-timeout: 10
+            nix-config: ""
+          # Nix leaves the sandbox off on macOS unless told, and the checks
+          # were measured inside it.
+          - runner: macos-15
+            system: aarch64-darwin
+            fuzz-timeout: 16
+            nix-config: sandbox = true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          # Retry flaky substitutions, then fall back to building from source.
+          extra_nix_config: |
+            fallback = true
+            download-attempts = 10
+            ${{ matrix.nix-config }}
+      - name: Realise the fuzz build inputs
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          drv=$(nix eval --raw ".#checks.$SYSTEM.fuzz.drvPath")
+          nix-store --query --references "$drv" | xargs nix-store --realise > /dev/null
+      - name: Build fuzz
+        timeout-minutes: ${{ matrix.fuzz-timeout }}
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: nix build -L --no-link ".#checks.$SYSTEM.fuzz"
+      - name: Build the other checks
+        run: nix flake check -L --keep-going
+
+  # The test suite outside the sandbox, against a CppNix and a Lix host
+  # daemon. Target loading runs the pinned CppNix client under the host
+  # configuration, and both pinned `nix-instantiate` clients reach the host
+  # daemon when the store is `auto`. `EVALANCHE_NETWORK=1` enables the
+  # GitHub flake test, and `EVALANCHE_HOST=1` the tests that need a systemd
+  # user manager or change the host store.
+  host:
+    name: Host (${{ matrix.daemon }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        daemon: [cppnix, lix]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install CppNix
+        if: matrix.daemon == 'cppnix'
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            fallback = true
+            download-attempts = 10
+      # The official Lix installer, which the script at install.lix.systems
+      # downloads, run directly so that both it and the Lix release it
+      # installs are checked against a sha256. A new installer upstream fails
+      # the check until the hash here is updated.
+      - name: Install Lix
+        if: matrix.daemon == 'lix'
+        env:
+          LIX_VERSION: 2.96.0
+          LIX_SHA256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
+          INSTALLER_SHA256: 57564e78a6d57126661fe5e793de70a72bacf9835ddb7c5c0cbfadf3db21545e
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$RUNNER_TEMP/lix-installer"
+          tarball="$RUNNER_TEMP/lix-$LIX_VERSION-x86_64-linux.tar.xz"
+          curl -sSfL --proto '=https' --tlsv1.2 -o "$installer" \
+            https://install.lix.systems/lix/lix-installer-x86_64-linux
+          curl -sSfL --proto '=https' --tlsv1.2 -o "$tarball" \
+            "https://releases.lix.systems/lix/lix-$LIX_VERSION/lix-$LIX_VERSION-x86_64-linux.tar.xz"
+          echo "$INSTALLER_SHA256  $installer" | sha256sum -c -
+          echo "$LIX_SHA256  $tarball" | sha256sum -c -
+          chmod +x "$installer"
+          "$installer" install --no-confirm \
+            --nix-package-url "file://$tarball" \
+            --extra-conf "experimental-features = nix-command flakes" \
+            --extra-conf "fallback = true" \
+            --extra-conf "download-attempts = 10" \
+            --extra-conf "access-tokens = github.com=$GITHUB_TOKEN"
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+      - name: Show the Nix versions
+        run: |
+          nix --version
+          # shellcheck disable=SC2016
+          nix develop -c sh -c '"$EVALANCHE_CPPNIX_BIN/nix" --version && "$EVALANCHE_LIX_BIN/nix" --version'
+      - name: Run the tests
+        env:
+          EVALANCHE_NETWORK: "1"
+          EVALANCHE_HOST: "1"
+        run: |
+          # `systemd-run --user` finds the user manager through this.
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          nix develop -c pytest -p no:cacheprovider tests 2>&1 | tee pytest.log
+      - name: Upload the test output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-${{ matrix.daemon }}
+          path: pytest.log
+          retention-days: 14
+
+  # Single statuses for branch protection, which cannot require a matrix by
+  # name. Each runs whatever its matrix did and passes on `success` alone, so
+  # a failed, cancelled or skipped matrix fails the verdict.
+  checks-verdict:
+    name: Checks verdict
+    runs-on: ubuntu-24.04
+    needs: checks
+    if: always()
+    steps:
+      - name: Verdict
+        env:
+          RESULT: ${{ needs.checks.result }}
+        run: |
+          [ "$RESULT" = success ] || {
+            echo "checks matrix result: $RESULT"
+            exit 1
+          }
+  host-verdict:
+    name: Host verdict
+    runs-on: ubuntu-24.04
+    needs: host
+    if: always()
+    steps:
+      - name: Verdict
+        env:
+          RESULT: ${{ needs.host.result }}
+        run: |
+          [ "$RESULT" = success ] || {
+            echo "host matrix result: $RESULT"
+            exit 1
+          }

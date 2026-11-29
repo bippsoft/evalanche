@@ -290,6 +290,21 @@ def test_shorthand_inside_nixpkgs_keeps_its_target_frames():
     assert roots.relative(inside) is None
 
 
+@pytest.mark.parametrize(
+    ("printed", "url"),
+    [
+        ("local://?root=/r", "local?root=/r"),
+        ("local:///r", "/r"),
+        ("local://", "local"),
+        ("local", "local"),
+        ("daemon", "daemon"),
+        ("unix:///s", "unix:///s"),
+    ],
+)
+def test_store_url_opens_under_both_evaluators(printed, url):
+    assert targets.portable_store_url(printed) == url
+
+
 # A flake on GitHub at a fixed rev. The flake check has no network, so this
 # runs only with `EVALANCHE_NETWORK=1`.
 GITHUB_REV = "6187023658e45837b64c2b80593cbf5b311469d3"

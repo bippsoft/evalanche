@@ -1,0 +1,31 @@
+name: Flake Inputs
+on:
+  push:
+    branches: [main]
+    paths: [flake.lock, flake.nix]
+  pull_request:
+    paths: [flake.lock, flake.nix]
+  # flake-checker reports on the health of the nixpkgs pin itself, meaning
+  # the branch it tracks, how far behind it is, and whether the release is
+  # still supported. It does not scan for security advisories. The weekly
+  # run exists because a pin that has not changed still ages on its own.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  flake-inputs:
+    name: Check Flake Inputs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Check flake inputs
+        uses: DeterminateSystems/flake-checker-action@786422608c7bded2bbc9741ad9f91356842bf520 # v14
