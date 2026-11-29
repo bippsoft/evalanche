@@ -6,8 +6,8 @@ types evaluates without a bug-candidate outcome. `--property merge` runs the
 `merge` property with the same loop, which [docs/merge.md](merge.md)
 describes. The decisions come from #9
 for the loop, #14 for signatures and the report, #16 for outcome classes and
-limits, #39 for `--option` and #20 for the seed. The code is split across four
-modules.
+limits, #39 for `--option`, #20 for the seed and #30 for the run budget and
+the job count. The code is split across six modules.
 
 - **`src/evalanche/fuzz.py`**: the loop, the derived limits and the rejection
   counts.
@@ -17,6 +17,8 @@ modules.
 - **`src/evalanche/report.py`**: the human report and the JSON report.
 - **`src/evalanche/merge.py`**: the `merge` property, a subclass of the loop
   with its own strategy, evaluation of two sides and signatures.
+- **`src/evalanche/budget.py`**: the run budget, the memory readers and the
+  default job count.
 
 ## Run
 
@@ -31,13 +33,62 @@ A run has four stages.
    baseline.
 2. The schema is exported, the coverage list is printed, and `--strict`
    stops here with exit 3 when the list has an entry.
-3. Generated modules are evaluated under CppNix until `--max-examples` or
-   `--time-budget` stops generation. Each signature is then shrunk.
+3. Generated modules are evaluated under CppNix until the run budget stops
+   generation. Each signature is then shrunk.
 4. Each shrunk example runs once under Lix, and the report is printed.
 
-Without either flag a run stops after 1000 examples. `--time-budget` is wall
-clock from the end of the baseline, so the schema export, generation,
-shrinking and the Lix cross-check all count toward it.
+## Budget and jobs
+
+The run budget is a maximum example count, a time budget or both, and it
+comes from the first of three sources, following #30.
+
+1. **Flag**: `--max-examples`, `--time-budget` or both. Either flag replaces
+   the whole target budget.
+2. **Target**: the target's `budget = { maxExamples ? null; timeBudget ? null; }`.
+3. **Default**: 1000 examples.
+
+With both limits set, the run stops at whichever it reaches first. Path
+shorthand has no attrset, so it takes the flags or the default. A `budget`
+that is not an attrset, has another key, sets neither key, sets a value of
+zero or below, or sets a `maxExamples` that is not an integer or a
+`timeBudget` that is not a number is a target error with exit 2. The time
+budget is wall clock from the end of the baseline, so the schema export,
+generation, shrinking and the Lix cross-check all count toward it.
+
+Without `--jobs` the job count is computed after the baseline, once the heap
+cap is derived.
+
+    max(1, min(CPU count, floor(0.6 * available memory / heap cap)))
+
+With `--heap none`, or when available memory cannot be read, it is the CPU
+count. Available memory on Linux is `MemAvailable` from `/proc/meminfo`,
+lowered to `memory.max` minus `memory.current` of the process's own cgroup v2
+when that is smaller. On darwin it is the free, inactive and speculative
+pages from `vm_stat` times the page size. The reason is the job limit reason,
+which is `flag`, `cpu`, `memory`, `heap-none` or `memory-unknown`.
+`src/evalanche/budget.py` holds the budget rule, the memory readers and the
+job count.
+
+The reference figures below are examples per second at `--jobs` 1, 2 and 4,
+measured on a 12-core aarch64-darwin host with the pinned evaluators by
+`tests/seed_catalogue.py` at each row's seed and `--max-examples`. They
+include shrinking and the Lix cross-check, and they are not checked, since
+they depend on the hardware.
+
+| Row | 1 | 2 | 4 |
+|---|---|---|---|
+| `valid-input`, clean | 27 | 48 | 83 |
+| `head-empty-list` | 54 | 78 | 134 |
+| `target-rejection` | 55 | 84 | 145 |
+| `stack-overflow` | 26 | 28 | 26 |
+| `output-limit` | 24 | 23 | 23 |
+| `permute-reads-definitions` | 11 | 18 | 27 |
+| `split-merge-order` | 11 | 19 | 29 |
+| `merge/permute`, clean | 11 | 19 | 27 |
+
+A `stack-overflow` or `output-limit` example runs until the evaluator stops
+it, so those rows gain little from more jobs. A `merge` case costs two
+evaluations, so the merge rows run at about half the `valid-input` rate.
 
 ## Private stores
 
@@ -254,7 +305,13 @@ are the `valid-input` components plus `lixOutcome`. This is a stand-in until
 
 The human report goes to stdout after the run, and progress goes to stderr.
 The header names the target, root, lib, evaluators, host, properties,
-`--option` overrides, limits, the run and the seed. The `lib` line ends with
+`--option` overrides, limits, the budget, the jobs, the run and the seed.
+The budget line names its source, as in `budget      300 examples or 2m (target)`,
+and the jobs line names the reason, as in
+`jobs        4 (memory: 8.0 GiB available, heap cap 1 GiB)` or
+`jobs        12 (cpu)`. The `run` line names the limit that stopped
+generation, such as `--max-examples 50`, `budget.timeBudget 2m` or
+`the default of 1000 examples`. The `lib` line ends with
 `root <path>`, relative to the target root when the lib root lies under it,
 or `root unknown`. The JSON report has the same in `lib.root`, absolute or
 `null`, and `lib.rootSource`, which is `detected`, `declared` or `null`. The coverage list follows,
@@ -264,8 +321,9 @@ signatures last.
 With no corpus yet (#20), each block prints its reproducer text in place of
 the `repro` path, indented by five spaces. The text can be pasted into a file
 as it is. `--json` prints one document with `format: 1`, which follows #14
-and adds `options`, `limits`, `run.seed`, `run.outcomes`, and `shrunk` on
-each failure. `reproducer.file` is `null`.
+and adds `options`, `limits`, `run.seed`, `run.outcomes`, `run.budget`,
+`run.jobs` and `shrunk` on each failure. `run.budget` holds `maxExamples`,
+`timeBudget` and `source`, and `run.jobs` holds `count` and `limitedBy`. `reproducer.file` is `null`.
 
 `run.outcomes` maps each evaluator to the number of results of each outcome
 class, for example `{"cppnix": {"success": 187, "expected-error": 13},
@@ -384,8 +442,10 @@ five relations, and `docs/merge.md` lists them with their lib patches.
 
 Each row that finds something stores `first_find`, the worst first-find
 count over seeds 1 to 20, and `max_examples`, 4 times that count kept
-between 50 and 500. `tests/seed_catalogue.py` measures both and exits 1 when
-a row differs. It also prints examples per second at `--jobs` 1, 2 and 4. A
+between 50 and 500. The first-find limit holds every planted row to a worst
+count of 250, a quarter of the default run length. `tests/seed_catalogue.py`
+measures both and exits 1 when a row differs or a worst count is above the
+limit. It also prints examples per second at `--jobs` 1, 2 and 4. A
 repeated candidate costs no evaluation, so rows whose candidates repeat read
 faster than the evaluator. The script is not part of `nix flake check`.
 

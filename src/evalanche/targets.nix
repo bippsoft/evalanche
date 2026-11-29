@@ -1,7 +1,7 @@
 # Target loading. Every function here returns a normalised target
 #
 #   { name; kind; modules; lib; libSource; libRoot; libRootSource;
-#     specialArgs; class; hints; }
+#     specialArgs; class; hints; budget; }
 #
 # or throws a message that starts with `errorMarker`, which the Python side
 # reports as a target error.
@@ -29,7 +29,39 @@ let
     "specialArgs"
     "class"
     "hints"
+    "budget"
   ];
+
+  budgetFields = [
+    "maxExamples"
+    "timeBudget"
+  ];
+
+  # The error of a `budget` attribute, or null when it is valid. A key set
+  # to null counts as not set.
+  budgetError =
+    budget:
+    let
+      unknown = builtins.filter (attr: !builtins.elem attr budgetFields) (builtins.attrNames budget);
+      maxExamples = budget.maxExamples or null;
+      timeBudget = budget.timeBudget or null;
+    in
+    if !builtins.isAttrs budget then
+      "attribute `budget` must be an attrset, got a ${typeName budget}"
+    else if unknown != [ ] then
+      "attribute `budget` has the unknown key `${builtins.head unknown}`, expected `maxExamples` or `timeBudget`"
+    else if maxExamples == null && timeBudget == null then
+      "attribute `budget` sets neither `maxExamples` nor `timeBudget`"
+    else if maxExamples != null && !builtins.isInt maxExamples then
+      "attribute `budget.maxExamples` must be an integer, got a ${typeName maxExamples}"
+    else if maxExamples != null && maxExamples <= 0 then
+      "attribute `budget.maxExamples` must be above zero, got ${toString maxExamples}"
+    else if timeBudget != null && !(builtins.isInt timeBudget || builtins.isFloat timeBudget) then
+      "attribute `budget.timeBudget` must be a number, got a ${typeName timeBudget}"
+    else if timeBudget != null && timeBudget <= 0 then
+      "attribute `budget.timeBudget` must be above zero, got ${builtins.toJSON timeBudget}"
+    else
+      null;
 
   typeName = builtins.typeOf;
 
@@ -99,6 +131,8 @@ let
       fail name "attribute `class` must be a string or null, got a ${typeName raw.class}"
     else if !builtins.isAttrs (raw.hints or { }) then
       fail name "attribute `hints` must be an attrset, got a ${typeName raw.hints}"
+    else if raw ? budget && budgetError raw.budget != null then
+      fail name (budgetError raw.budget)
     else
       {
         inherit name kind lib;
@@ -118,6 +152,15 @@ let
         specialArgs = raw.specialArgs or { };
         class = raw.class or null;
         hints = raw.hints or { };
+        # The target budget with both keys, or null without one.
+        budget =
+          if raw ? budget then
+            {
+              maxExamples = raw.budget.maxExamples or null;
+              timeBudget = raw.budget.timeBudget or null;
+            }
+          else
+            null;
       };
 
   flakeDefaults =
@@ -238,8 +281,9 @@ rec {
 
   inherit describe;
 
-  # What loading reads: the description and the root of the lib in use.
-  loadInfo = target: describe target // { inherit (target) libRoot libRootSource; };
+  # What loading reads: the description, the root of the lib in use and the
+  # target budget.
+  loadInfo = target: describe target // { inherit (target) libRoot libRootSource budget; };
 
   # Where the store copy of a flake lives. `dir` is the flake directory
   # relative to the source root, which is empty unless the ref has `?dir=`.

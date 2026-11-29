@@ -13,7 +13,8 @@ at the row's seed and `--max-examples`. A repeated candidate is served from
 the cache and costs no evaluation, so a row whose candidates repeat often
 reads faster than its evaluator does.
 
-The script exits 1 when a seed finds nothing within 500 examples or a row's
+The script exits 1 when a seed finds nothing within 500 examples, when a
+row's worst count is above the first-find limit of 250, or when a row's
 stored values differ from the measured ones.
 """
 
@@ -27,7 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from catalogue import MAX_EXAMPLES, ROWS, Clean, Row, cap  # noqa: E402
+from catalogue import FIRST_FIND_LIMIT, MAX_EXAMPLES, ROWS, Clean, Row, cap  # noqa: E402
 
 FIRST = re.compile(r"^fuzz: (?:new signature|internal error) at example (\d+)", re.M)
 JOBS = (1, 2, 4)
@@ -79,6 +80,9 @@ def main() -> int:
                 flush=True,
             )
             if stored != measured:
+                status = 1
+            if worst > FIRST_FIND_LIMIT:
+                print(f"  worst {worst} is above the first-find limit of {FIRST_FIND_LIMIT}")
                 status = 1
         if not args.no_throughput:
             rates = ", ".join(f"jobs {j} {throughput(row, j)}" for j in JOBS)

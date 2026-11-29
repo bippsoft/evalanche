@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from evalanche import __version__, coverage, harness, hints, reproducer, targets
+from evalanche.budget import Jobs, RunBudget
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
 from evalanche.outcome import Outcome
@@ -61,12 +62,6 @@ def duration(seconds: float) -> str:
     return f"{whole // 60}m{whole % 60:02d}s"
 
 
-def budget(seconds: float) -> str:
-    if seconds >= 60 and seconds % 60 == 0:
-        return f"{int(seconds // 60)}m"
-    return f"{seconds:g}s"
-
-
 @dataclass
 class Context:
     """Everything the report names besides the failures."""
@@ -79,8 +74,8 @@ class Context:
     entries: list[coverage.Entry]
     run: RunResult
     signer: Signer
-    time_budget: float | None
-    max_examples: int | None
+    budget: RunBudget
+    jobs: Jobs
     assertions: bool
     exit: int
     hints: hints.HintSet | None = None
@@ -117,12 +112,7 @@ class Context:
         return f"{DISPLAY[name]} {self.versions[name]}"
 
     def stopped(self) -> str:
-        match self.run.stopped:
-            case "time-budget":
-                return f"--time-budget {budget(self.time_budget or 0)}"
-            case "max-examples":
-                return f"--max-examples {self.max_examples}"
-        return self.run.stopped
+        return self.budget.stopped(self.run.stopped)
 
 
 def status(evaluated: Evaluated) -> str:
@@ -376,6 +366,8 @@ def human(context: Context) -> str:
         f"properties  {', '.join(context.properties)}",
         f"options     {options}",
         f"limits      timeout {context.limits.timeout:g} s, heap {heap}",
+        f"budget      {context.budget.describe()}",
+        f"jobs        {context.jobs.describe()}",
         f"run         {run.examples} examples in {duration(run.seconds)}, "
         f"stopped by {context.stopped()}",
         f"seed        {run.seed}",
@@ -602,6 +594,8 @@ def to_json(context: Context) -> dict:
             "seconds": round(run.seconds, 1),
             "stopped": run.stopped,
             "seed": run.seed,
+            "budget": context.budget.to_json(),
+            "jobs": context.jobs.to_json(),
             "invalid": run.invalid.to_json(),
             "outcomes": run.outcomes,
         },

@@ -9,7 +9,6 @@ import argparse
 import dataclasses
 import json
 import math
-import os
 import re
 import shutil
 import subprocess
@@ -20,6 +19,7 @@ from pathlib import Path
 
 from evalanche import (
     __version__,
+    budget,
     coverage,
     fuzz,
     harness,
@@ -120,10 +120,6 @@ def seed(value: str) -> int:
     return number
 
 
-def default_jobs() -> int:
-    return max(1, min(4, os.cpu_count() or 1))
-
-
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(
         prog="evalanche",
@@ -163,20 +159,22 @@ def parser() -> argparse.ArgumentParser:
         "--time-budget",
         type=positive_float,
         metavar="SECONDS",
-        help="wall clock from the end of the baseline to the report",
+        help="wall clock from the end of the baseline to the report, "
+        "replaces the target budget",
     )
     run_flags.add_argument(
         "--max-examples",
         type=positive_int,
         metavar="N",
-        help=f"examples to generate, {fuzz.DEFAULT_MAX_EXAMPLES} by default "
-        "when no --time-budget is given",
+        help="examples to generate, replaces the target budget, "
+        f"{budget.DEFAULT_MAX_EXAMPLES} without either flag or a target budget",
     )
     run_flags.add_argument(
         "--jobs",
         type=positive_int,
         metavar="N",
-        help="evaluations to run at once, up to 4 by default",
+        help="evaluations to run at once, by default the CPU count limited by "
+        "60 percent of available memory divided by the heap cap",
     )
     run_flags.add_argument(
         "--eval-timeout",
@@ -416,7 +414,10 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
             f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
         )
     print(f"baseline evaluation passed\n{baseline.describe()}", file=sys.stderr)
-    deadline = None if args.time_budget is None else time.monotonic() + args.time_budget
+    run_budget = budget.run_budget(args.max_examples, args.time_budget, loaded.budget)
+    deadline = (
+        None if run_budget.time_budget is None else time.monotonic() + run_budget.time_budget
+    )
     if schema is None:
         schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
     all_entries = coverage.build(strategies.Analysis(schema))
@@ -437,9 +438,9 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         f"limits: timeout {limits.timeout:g} s, heap {limits.heap or 'no cap'}",
         file=sys.stderr,
     )
-    max_examples = args.max_examples
-    if max_examples is None and args.time_budget is None:
-        max_examples = fuzz.DEFAULT_MAX_EXAMPLES
+    jobs = budget.default_jobs(args.jobs, limits.heap)
+    print(f"budget: {run_budget.describe()}", file=sys.stderr)
+    print(f"jobs: {jobs.describe()}", file=sys.stderr)
     run_seed = args.seed if args.seed is not None else fuzz.new_seed()
     runs = []
     fuzzer = None
@@ -451,8 +452,8 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         settings = fuzz.Settings(
             limits=limits,
             options=options,
-            jobs=args.jobs or default_jobs(),
-            max_examples=max_examples,
+            jobs=jobs.count,
+            max_examples=run_budget.max_examples,
             deadline=share,
             rejection_threshold=args.rejection_threshold,
             seed=run_seed,
@@ -497,8 +498,8 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         entries=entries,
         run=run,
         signer=fuzzer.signer,
-        time_budget=args.time_budget,
-        max_examples=max_examples,
+        budget=run_budget,
+        jobs=jobs,
         assertions=fuzzer.assertions,
         exit=code,
         hints=None if table is None else hint_set,

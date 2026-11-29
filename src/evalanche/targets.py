@@ -129,6 +129,10 @@ class LoadedTarget:
     into each private store. For a flake target they are the store copy of
     the flake and every locked input that the caller's store holds after
     loading. Other targets have none.
+
+    `budget` is the target budget with the keys `maxExamples` and
+    `timeBudget`, either of which may be None, or None when the target
+    declares none.
     """
 
     target: Target
@@ -142,6 +146,7 @@ class LoadedTarget:
     lib_root: str | None
     lib_root_source: str | None
     seed: tuple[str, ...] = ()
+    budget: dict | None = None
 
     @property
     def name(self) -> str:
@@ -482,6 +487,7 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         lib_root=None if lib_root is None else harness.real_path(lib_root),
         lib_root_source=info["libRootSource"],
         seed=seed,
+        budget=info["budget"],
     )
 
 

@@ -19,8 +19,10 @@ unless the old line occurs exactly once, so a lib bump that moves a line
 fails by name. `merge/lib.nix` loads the patched copy.
 
 `first_find` is the worst first-find count over seeds 1 to 20, and
-`max_examples` is 4 times it, kept between 50 and 500. Clean rows run 200
-examples and have no first-find count. A generator change that makes a bug
+`max_examples` is 4 times it, kept between 50 and 500. The first-find limit
+from #30 holds every planted row to a worst count of 250, a quarter of the
+default run length. Clean rows run 200 examples and have no first-find
+count. A generator change that makes a bug
 harder to reach shows as a diff of these two numbers.
 
 A row's expectation checks the run itself, so a later property adds rows and
@@ -49,6 +51,7 @@ MIN_EXAMPLES = 50
 MAX_EXAMPLES = 500
 CLEAN_EXAMPLES = 200
 CAP_FACTOR = 4
+FIRST_FIND_LIMIT = 250
 
 # A reproducer that runs longer than the run's evaluation timeout is
 # recorded as this instead of an exit code.

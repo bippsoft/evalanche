@@ -18,7 +18,7 @@ written.
 
 Results are cached by generated text, so a case Hypothesis replays never
 runs twice and a replay always fails the same way. The limits follow #16.
-`--time-budget` runs from the end of the baseline. When it expires,
+The time budget runs from the end of the baseline. When it expires,
 generation stops, an evaluation it cut short is discarded, and every
 signature reports its smallest example so far. Each shrunk example then runs
 once under Lix, and a different class there records a `differential`
@@ -57,6 +57,7 @@ from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.database import InMemoryExampleDatabase
 
 from evalanche import coverage, harness, hints, targets
+from evalanche.budget import DEFAULT_MAX_EXAMPLES
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
 from evalanche.stores import PrivateStores
@@ -95,7 +96,6 @@ MIN_HEAP_MIB = 256
 HEAP_FACTOR = 2
 HEAP_STEP_MIB = 64
 
-DEFAULT_MAX_EXAMPLES = 1000
 DEFAULT_REJECTION_THRESHOLD = 10.0
 # Candidates that must define a path, or reach an assertion, before its
 # rejection rate counts.

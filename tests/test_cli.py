@@ -14,6 +14,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 MODULES = FIXTURES / "modules"
 TARGET_FILE = FIXTURES / "targets.nix"
 BAD_TARGET_FILE = FIXTURES / "bad-targets.nix"
+BUDGET_TARGET_FILE = FIXTURES / "budget-targets.nix"
 FLAKE = FIXTURES / "flake"
 FLAKE_NIXPKGS = FIXTURES / "flake-nixpkgs"
 SCHEMA = FIXTURES.parent / "schema"
@@ -271,6 +272,96 @@ def test_lib_root_errors_are_target_errors(name, message):
     assert result.returncode == 2
     assert f"target error: target `{name}`: {message}" in result.stderr
     assert "baseline" not in result.stderr
+
+
+# Run budgets and the job count.
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("budgetList", "attribute `budget` must be an attrset, got a list"),
+        (
+            "budgetUnknownKey",
+            "attribute `budget` has the unknown key `examples`, "
+            "expected `maxExamples` or `timeBudget`",
+        ),
+        ("budgetEmpty", "attribute `budget` sets neither `maxExamples` nor `timeBudget`"),
+        ("budgetNulls", "attribute `budget` sets neither `maxExamples` nor `timeBudget`"),
+        ("budgetFloatExamples", "attribute `budget.maxExamples` must be an integer, got a float"),
+        ("budgetZeroExamples", "attribute `budget.maxExamples` must be above zero, got 0"),
+        ("budgetStringTime", "attribute `budget.timeBudget` must be a number, got a string"),
+        ("budgetNegativeTime", "attribute `budget.timeBudget` must be above zero, got -0.5"),
+    ],
+)
+def test_budget_errors_are_target_errors(name, message):
+    result = evalanche("fuzz", "-f", str(BAD_TARGET_FILE), name)
+    assert result.returncode == 2
+    assert f"target error: target `{name}`: {message}" in result.stderr
+    assert "baseline" not in result.stderr
+
+
+def budget_run(name: str, *flags: str) -> tuple[dict, str]:
+    result = evalanche("fuzz", "--json", *flags, "-f", str(BUDGET_TARGET_FILE), name)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)["run"], result.stderr
+
+
+def test_target_budget_applies_without_a_flag():
+    run, stderr = budget_run("examples")
+    assert run["examples"] == 7
+    assert run["stopped"] == "max-examples"
+    assert run["budget"] == {"maxExamples": 7, "timeBudget": None, "source": "target"}
+    assert "budget: 7 examples (target)" in stderr
+
+
+def test_target_budget_stops_at_the_first_limit():
+    run, _ = budget_run("both")
+    assert run["examples"] == 5
+    assert run["budget"] == {"maxExamples": 5, "timeBudget": 600, "source": "target"}
+
+
+def test_target_time_budget():
+    run, _ = budget_run("timed")
+    assert run["stopped"] == "time-budget"
+    assert run["budget"] == {"maxExamples": None, "timeBudget": 1.5, "source": "target"}
+
+
+def test_budget_flag_replaces_the_target_budget():
+    run, stderr = budget_run("both", "--time-budget", "1")
+    assert run["stopped"] == "time-budget"
+    assert run["budget"] == {"maxExamples": None, "timeBudget": 1.0, "source": "flag"}
+    assert "budget: 1s (flag)" in stderr
+
+
+def test_default_budget_for_shorthand():
+    result = evalanche("fuzz", "--json", "--heap", "none", "modules/port.nix")
+    assert result.returncode == 0, result.stderr
+    run = json.loads(result.stdout)["run"]
+    assert run["examples"] == 1000
+    assert run["budget"] == {"maxExamples": 1000, "timeBudget": None, "source": "default"}
+    assert run["jobs"]["limitedBy"] == "heap-none"
+
+
+def test_header_names_the_budget_and_the_jobs():
+    result = evalanche("fuzz", "--jobs", "2", "-f", str(BUDGET_TARGET_FILE), "examples")
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "budget      7 examples (target)" in lines
+    assert "jobs        2 (flag)" in lines
+    assert any(
+        line.startswith("run         7 examples in ")
+        and line.endswith("stopped by budget.maxExamples 7")
+        for line in lines
+    ), result.stdout
+    assert "jobs: 2 (flag)" in result.stderr
+
+
+def test_default_jobs_come_from_cpu_or_memory():
+    run, stderr = budget_run("examples")
+    assert run["jobs"]["limitedBy"] in ("cpu", "memory", "memory-unknown")
+    assert run["jobs"]["count"] >= 1
+    assert f"jobs: {run['jobs']['count']} (" in stderr
 
 
 # Flakes.

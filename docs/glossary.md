@@ -15,6 +15,7 @@ selection arrive in M2.
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c24]: https://github.com/bippsoft/evalanche/issues/24#issuecomment-7248290778
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
+[c30]: https://github.com/bippsoft/evalanche/issues/30#issuecomment-7250049851
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
@@ -39,6 +40,12 @@ both evaluators before fuzzing, and a baseline that fails under either one is a
 target error. Settled in [#15][c15a]. It runs with a 60 s timeout and no heap
 cap, and any outcome class other than `success` fails it, as settled in
 [#16][c16].
+
+## Budget source
+
+Where the run budget came from, `flag`, `target` or `default`. The report
+header prints it beside the budget, and the JSON report records it as
+`run.budget.source`. Settled in [#30][c30].
 
 ## Bug candidate
 
@@ -120,6 +127,12 @@ The single Lix run of each shrunk reproducer. When Lix gives a different
 outcome class, the run records a `differential` signature that carries
 `foundBy` with the property that found it. Settled in [#14][c14].
 
+## Default job count
+
+The job count without `--jobs`, the CPU count limited by 60 percent of the
+available memory divided by the heap cap, and at least 1. Settled in
+[#30][c30].
+
 ## Derived limits
 
 The fuzzing timeout and heap cap computed from the baseline evaluation. The
@@ -171,6 +184,11 @@ the outcome class and further components that depend on the class. Settled in
 The number of examples a run takes to first reach a case's signature at a
 given seed. A catalogue row stores the worst count over seeds 1 to 20.
 Settled in [#29][c29].
+
+## First-find limit
+
+The largest worst first-find count a planted row may have, 250 examples over
+seeds 1 to 20. Settled in [#30][c30].
 
 ## Fixed settings
 
@@ -272,6 +290,11 @@ signature `invalid value accepted`. Settled in [#17][c17].
 The reproducer `run` command, which applies configuration isolation outside
 evalanche. Settled in [#39][c39]. It evaluates in a new private store, as
 settled in [#24][c24].
+
+## Job limit reason
+
+The `limitedBy` value that names what set the job count, which is `flag`,
+`cpu`, `memory`, `heap-none` or `memory-unknown`. Settled in [#30][c30].
 
 ## Lib patch
 
@@ -465,6 +488,13 @@ host Nix configuration, gives the plain command, as revised in [#39][c39].
 One entry of the built-in table, matched on `name`, `functor` and a
 `description` pattern. Settled in [#23][c23].
 
+## Run budget
+
+The limit that stops generation, a maximum example count, a time budget or
+both, from a flag, the target or the default of 1000 examples. With both
+limits set, the run stops at whichever it reaches first. Settled in
+[#30][c30].
+
 ## Same outcome
 
 The rule for agreement between the base side and the transformed side. Both
@@ -529,6 +559,12 @@ The attrset that describes one module evaluation to fuzz. Targets come from
 the flake output `evalancheTargets.<name>`, from a target file, or from the
 path shorthand. Settled in [#15][c15a].
 
+## Target budget
+
+The optional `budget` attribute of a target attrset,
+`{ maxExamples ? null; timeBudget ? null; }`. Either budget flag replaces the
+whole of it. Settled in [#30][c30].
+
 ## Target error
 
 A target that cannot be read or that fails its baseline evaluation. It is
@@ -559,8 +595,8 @@ modules. Settled in [#14][c14].
 
 ## Time budget
 
-The wall-clock bound set by `--time-budget`, from the end of the baseline to
-the report. It covers generation, shrinking and the Lix cross-check, and when
+The wall-clock bound set by `--time-budget` or `budget.timeBudget`, from the
+end of the baseline to the report. It covers generation, shrinking and the Lix cross-check, and when
 it expires each signature that is not fully shrunk reports its smallest example
 so far. Settled in [#16][c16].
 

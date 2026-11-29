@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import uuid
 from pathlib import Path
@@ -58,6 +59,22 @@ def test_cgroup_overrun_is_out_of_memory(evaluator):
     assert not result.timed_out
     assert not result.output_limited
     assert classify(result) is Outcome.OUT_OF_MEMORY
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="needs a systemd user manager")
+def test_cgroup_limit_lowers_available_memory():
+    # The scope's own `memory.max` is 256 MiB, far below `MemAvailable` on
+    # any runner, so the reader returns at most that.
+    script = "from evalanche import budget; print(budget.linux_available())"
+    result = subprocess.run(
+        [*cgroup_wrapper("256M"), sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    available = int(result.stdout)
+    assert 0 <= available <= 256 * 2**20
 
 
 def unique_flake(tmp_path: Path) -> Path:

@@ -33,12 +33,13 @@ nix develop -c evalanche --version
 
 ## Targets
 
-A target is an attrset `{ kind ? "modules"; modules; lib; specialArgs ? { }; class ? null; }`,
+A target is an attrset `{ kind ? "modules"; modules; lib; specialArgs ? { }; class ? null; budget ? null; }`,
 evaluated with `lib.evalModules`. Any other attribute is a target error. A
 target that omits `lib` gets `inputs.nixpkgs.lib` when it comes from a flake
 with a `nixpkgs` input, and the pinned `lib` otherwise. A target that sets
 `lib` may also set `libRoot` to the path of its `lib` directory, for a `lib`
-that evalanche cannot locate itself.
+that evalanche cannot locate itself. `budget = { maxExamples ? null; timeBudget ? null; }`
+sets the run budget of the target.
 
 The target argument takes three forms.
 
@@ -75,7 +76,10 @@ shrinks one example per failure signature and runs it once under Lix. The
 report goes to stdout and names each signature with its message, option,
 position, the outcome on both evaluators, the shrunk definitions and a
 standalone reproducer. `--json` prints the same report as one JSON document.
-Without `--time-budget` or `--max-examples` a run stops after 1000 examples.
+Either `--time-budget` or `--max-examples` replaces the target's `budget`,
+and without a flag or a target budget a run stops after 1000 examples.
+`--jobs` defaults to the CPU count, lowered when the heap cap of each
+evaluation would not fit in 60 percent of the available memory.
 `docs/fuzzing.md` describes the loop, the flags, the limits and the report.
 
 `--invalid` turns on invalid mode. Each generated value is replaced by a
