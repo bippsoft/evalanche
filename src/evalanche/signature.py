@@ -25,6 +25,7 @@ display handle only.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import re
@@ -65,18 +66,25 @@ def has_message(outcome: Outcome, result: RawResult) -> bool:
     return outcome.has_message
 
 
-def normalise(text: str, store_dir: str, fixture_root: str | None) -> str:
+def normalise(
+    text: str, store_dir: str, fixture_root: str | None, target_root: str | None = None
+) -> str:
     """The message with ANSI codes removed and literals replaced.
 
     Store paths become `<store-path>`, the fixture directory `<fixture>`,
-    quoted tokens `<name>`, and numbers `<float>` and `<int>`. A quoted
-    builtin name such as `'builtins.head'` names code, not data, and stays.
+    the target root `<root>`, quoted tokens `<name>`, and numbers `<float>`
+    and `<int>`. A quoted builtin name such as `'builtins.head'` names code,
+    not data, and stays. The target root appears where lib lists a
+    definition from a target file, and replacing it keeps the signature the
+    same wherever the target is checked out.
     """
     text = strip_ansi(text).strip()
     store = re.escape(store_dir.rstrip("/"))
     text = re.sub(store + r"/[0-9a-z]{32}-[^\s'\"`]*", "<store-path>", text)
     if fixture_root:
         text = text.replace(fixture_root, "<fixture>")
+    if target_root and target_root != "/":
+        text = re.sub(re.escape(target_root.rstrip("/")) + r"(?=[/'`\s]|$)", "<root>", text)
 
     def outside_code(pattern: re.Pattern, replacement, value: str) -> str:
         parts = []
@@ -136,12 +144,10 @@ class Roots:
         file = frame_file(frame)
         if file is None or not file.startswith("/"):
             return None
-        file = os.path.realpath(file)
-        if not _under(file, self.target):
+        relative = _target_file(self.target, self.lib, file)
+        if relative is None:
             return None
-        if self.lib is not None and _under(file, self.lib):
-            return None
-        return Position(os.path.relpath(file, self.target), frame.line, frame.column)
+        return Position(relative, frame.line, frame.column)
 
     def target_frames(self, result: RawResult) -> list[tuple[Position, str]]:
         """Each target frame with its message, innermost first."""
@@ -151,6 +157,19 @@ class Roots:
             if position is not None:
                 out.append((position, strip_ansi(frame.raw_msg).strip()))
         return out
+
+
+@functools.lru_cache(maxsize=4096)
+def _target_file(target: str, lib: str | None, file: str) -> str | None:
+    """`file` relative to the target root, or None outside it or under the
+    lib. A stack overflow trace repeats a few files over thousands of
+    frames, so the canonical path is computed once per file."""
+    file = os.path.realpath(file)
+    if not _under(file, target):
+        return None
+    if lib is not None and _under(file, lib):
+        return None
+    return os.path.relpath(file, target)
 
 
 def _under(path: str, root: str) -> bool:
@@ -459,7 +478,7 @@ class Signer:
         text = error_text(result)
         if text is None:
             return None
-        return normalise(text, self.store_dir, self.fixture_root)
+        return normalise(text, self.store_dir, self.fixture_root, self.roots.target)
 
     def position(self, result: RawResult) -> Position | None:
         frames = self.roots.target_frames(result)

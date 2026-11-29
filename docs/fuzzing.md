@@ -93,8 +93,18 @@ its smallest example so far and is marked `not fully shrunk`.
 `expected-error` are expected and never form a signature. `classify` assigns
 `expected-error` when an `expect` hint entry matches an error that would
 otherwise be `eval-error`, and the loop treats it like `rejected`.
-`docs/hints.md` describes the entries. `internal-error` stops the run with exit 2 and prints the
-generated module that caused it. Every other class forms a signature.
+`docs/hints.md` describes the entries. Every other class forms a
+signature, except `internal-error`.
+
+`internal-error` stops the run with exit 2 and prints the generated module
+that caused it. A stderr line over the 64 MiB line limit comes from the
+target, through `builtins.trace` or a warning, so the message names the
+limit. An unknown generated option, a parse error in generated text and an
+interrupt blame the generated module. `interrupted by the user` counts as an
+interrupt only when the innermost trace frame is not a `throw` from Nix
+code, which CppNix 2.36.0 prints as `while calling the 'throw' builtin` and
+Lix 2.95.4 as `caused by explicit throw`. A target that throws that text
+gets an `eval-error`.
 
 The coverage paths passed to `classify` are the entries whose consequence is
 `no default, configs reading it fail`. The option in the error is turned into
@@ -166,8 +176,10 @@ the sorted declared option paths that the shrunk example defines.
 Normalisation strips colour codes and OSC 8 hyperlinks, which Lix 2.95.4 puts
 around attribute names in printed values and which carry the host name. It
 then replaces store paths with `<store-path>`, the fixture directory with
-`<fixture>`, quoted tokens with `<name>`, and numbers with `<float>` and
-`<int>`. A quoted builtin name such as `'builtins.head'` and a code span such
+`<fixture>`, the target root with `<root>`, quoted tokens with `<name>`, and
+numbers with `<float>` and `<int>`. The target root appears where a type
+check lists a definition from a target file, so without it the signature
+would change with the checkout location. A quoted builtin name such as `'builtins.head'` and a code span such
 as an option path in `` `a.b' `` stay as they are.
 
 A target frame is a frame whose canonical file lies under the target root
@@ -195,8 +207,15 @@ signatures last.
 With no corpus yet (#20), each block prints its reproducer text in place of
 the `repro` path, indented by five spaces. The text can be pasted into a file
 as it is. `--json` prints one document with `format: 1`, which follows #14
-and adds `options`, `limits`, `run.seed`, and `shrunk` on each failure.
-`reproducer.file` is `null`.
+and adds `options`, `limits`, `run.seed`, `run.outcomes`, and `shrunk` on
+each failure. `reproducer.file` is `null`.
+
+`run.outcomes` maps each evaluator to the number of results of each outcome
+class, for example `{"cppnix": {"success": 187, "expected-error": 13},
+"lix": {}}`. CppNix counts every example of the run, and Lix counts the
+cross-check evaluations of the shrunk examples. Classes with no result are
+left out. Progress on stderr names the example at which each signature first
+appeared.
 
 ## Reproducers
 
@@ -205,6 +224,13 @@ names, and evaluates the configuration without `_module`, with
 `checkAssertWarn` when the target declares assertions. The `run` line is the
 isolated command from #39 with the nine fixed settings and the user
 overrides, and the `plain` line reads the host configuration.
+
+The `run` line sets `GC_MAXIMUM_HEAP_SIZE` to the heap cap the run used, and
+leaves it out when the run had no cap. The `limits` header line records the
+timeout, the output limit and the heap of the run. The timeout and the
+output limit have no portable form on a command line, so the `expected` line
+names the one that applies, such as `timeout after 10 s` or `output-limit at
+256 MiB`. The `plain` line carries no limit.
 
 - **Path shorthand**: the module paths, with the pinned lib fetched by
   `builtins.fetchTarball` from the pinned rev and its NAR hash. When the
@@ -227,14 +253,15 @@ locked ref. Evaluations still read the `path:` ref of the store copy.
 
 ## Checks
 
-`checks.<system>.fuzz` runs `tests/test_fuzz.py` with a private store. The
-pinned nixpkgs source is added to that store under the name `source`, which
-is the path `fetchTarball` looks for, so the reproducers run offline in the
-sandbox. The fixtures in `tests/fixtures/fuzz` are a planted `head` of an
-empty list, a clean module, a throw that only CppNix reaches, a loop that
-times out, a failing assertion with generated input, a failing assertion in
-the baseline, and a baseline warning that `--option abort-on-warn true`
-turns into an error.
+`checks.<system>.fuzz` runs `tests/test_fuzz.py` and `tests/test_catalogue.py`
+with a private store. The pinned nixpkgs source is added to that store under
+the name `source`, which is the path `fetchTarball` looks for, so the
+reproducers run offline in the sandbox.
+
+`tests/test_fuzz.py` covers the report around the signatures: the reproducer
+header, `--option`, the same seed giving the same signatures, a clean run
+under `--time-budget`, a failing assertion in the baseline, and a baseline
+warning that `--option abort-on-warn true` turns into an error.
 
 `checks.<system>.invalid` runs `tests/test_invalid.py` with a private store
 in the same way. `tests/fixtures/invalid/loose.nix` has a hand-written
@@ -250,3 +277,48 @@ commits from `tests/fixtures/fuzz/remote-flake`. It is locked by rev and NAR
 hash like a `github:` ref and needs no network. A second test reads a flake
 on GitHub at a fixed rev and runs only with `EVALANCHE_NETWORK=1`, since the
 sandbox has no network.
+
+## Fixture catalogue
+
+The catalogue follows #29. Planted modules live in
+`tests/fixtures/fuzz/planted/` and clean modules in
+`tests/fixtures/fuzz/clean/`. The cases that carry hints are targets in
+`planted/targets.nix`, with the Python hint in `planted/hints.py`.
+
+`tests/catalogue.py` holds one row per case, and `tests/test_catalogue.py`
+runs every row at its fixed seed from the JSON report.
+
+- **Planted row**: exit 1 and exactly the listed signatures, each with its
+  exact components and id, its shrunk definitions, and the exit code of its
+  reproducer on each evaluator. A reproducer that runs past the evaluation
+  timeout is recorded as `timeout`.
+- **Clean row**: exit 0, no signature, the exact coverage list, and the
+  listed classes in `run.outcomes`. Clean rows run 200 examples.
+- **Stopping row**: exit 2 with the listed text on stderr.
+- **Every row**: the CppNix counts add up to the examples, no result is
+  `internal-error`, and the hint records match.
+
+One planted row per class also checks its block in the human report. A
+hints case runs as it is and with `--no-hints`, at the same seed.
+
+The `valid-input` rows are `head-empty-list`, `int-overflow`,
+`target-rejection`, `missing-attr`, `timeout`, `stack-overflow`,
+`out-of-memory`, `output-limit`, `differs`, `interrupt-throw` and
+`internal-error`. The clean rows are `valid-input`, `coverage-gap` and
+`assertion`. The hints rows are `hint-reaches-bug`, `expect-silences`,
+`unused-expect` and `python-pair`.
+
+Each row that finds something stores `first_find`, the worst first-find
+count over seeds 1 to 20, and `max_examples`, 4 times that count kept
+between 50 and 500. `tests/seed_catalogue.py` measures both and exits 1 when
+a row differs. It also prints examples per second at `--jobs` 1, 2 and 4. A
+repeated candidate costs no evaluation, so rows whose candidates repeat read
+faster than the evaluator. The script is not part of `nix flake check`.
+
+    nix develop -c python3 tests/seed_catalogue.py [CASE ...]
+
+The `out-of-memory` reproducer runs under the heap cap from its `run` line,
+so CppNix aborts with SIGABRT and Lix exits 1. The output limit and the
+timeout stay in the header only, so the `output-limit` reproducer exits 0
+on both evaluators and the `timeout` one runs past the timeout. The rows
+record these codes, with a signal as minus its number.

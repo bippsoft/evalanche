@@ -71,7 +71,7 @@ def block_lines(stdout: str, number: int) -> list[str]:
 
 
 def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
-    result = evalanche("--max-examples", "200", "--seed", "1", "fuzz/planted.nix")
+    result = evalanche("--max-examples", "200", "--seed", "1", "fuzz/planted/head-empty-list.nix")
     assert result.returncode == 1, result.stderr
     out = result.stdout
     assert "1 failure signature\n" in out
@@ -81,7 +81,7 @@ def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
     assert block[1:6] == [
         "   'builtins.head' called on an empty list",
         "   option    greeter.banner",
-        "   at        planted.nix:20:55",
+        "   at        head-empty-list.nix:20:55",
         "   cppnix    exit 1",
         "   lix       exit 1, list index 0 is out of bounds",
     ]
@@ -105,13 +105,13 @@ def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
 
 def test_planted_bug_json():
     result = evalanche(
-        "--json", "--max-examples", "100", "--option", "max-call-depth", "5000", "fuzz/planted.nix"
+        "--json", "--max-examples", "100", "--option", "max-call-depth", "5000", "fuzz/planted/head-empty-list.nix"
     )
     assert result.returncode == 1, result.stderr
     report = json.loads(result.stdout)
     assert report["format"] == 1
     assert report["target"]["source"] == "path-shorthand"
-    assert report["target"]["root"] == os.path.realpath(FIXTURES / "fuzz")
+    assert report["target"]["root"] == os.path.realpath(FIXTURES / "fuzz" / "planted")
     assert report["lib"]["source"] == "pinned"
     assert report["options"] == [{"name": "max-call-depth", "value": "5000"}]
     assert report["exit"] == 1
@@ -119,14 +119,14 @@ def test_planted_bug_json():
     assert failure["signature"] == {
         "message": "'builtins.head' called on an empty list",
         "option": "greeter.banner",
-        "position": "planted.nix:20",
+        "position": "head-empty-list.nix:20",
         "paths": None,
         "type": None,
     }
     assert failure["foundBy"] is None
     assert failure["evaluators"]["lix"]["message"] == "list index 0 is out of bounds"
     assert failure["evaluators"]["cppnix"]["position"] == {
-        "file": "planted.nix",
+        "file": "head-empty-list.nix",
         "line": 20,
         "column": 55,
     }
@@ -138,7 +138,7 @@ def test_planted_bug_json():
 def test_same_seed_gives_the_same_signatures():
     args = ("--json", "--max-examples", "60", "--jobs", "4", "--seed", "7")
     reports = [
-        json.loads(evalanche(*args, "fuzz/planted.nix", "fuzz/differs.nix").stdout)
+        json.loads(evalanche(*args, "fuzz/planted/head-empty-list.nix", "fuzz/planted/differs.nix").stdout)
         for _ in range(2)
     ]
     found = [
@@ -168,7 +168,7 @@ def test_remote_flake_reproducer_reads_the_locked_ref(tmp_path):
     repo = tmp_path.resolve() / "remote"
     repo.mkdir()
     shutil.copy(FIXTURES / "fuzz" / "remote-flake" / "flake.nix", repo)
-    shutil.copy(FIXTURES / "fuzz" / "planted.nix", repo)
+    shutil.copy(FIXTURES / "fuzz" / "planted" / "head-empty-list.nix", repo)
     git(repo, "init", "-q")
     git(repo, "add", ".")
     git(repo, "commit", "-q", "-m", "fixture")
@@ -237,7 +237,7 @@ def test_github_flake_reproducer_reads_the_locked_ref(tmp_path):
 
 def test_clean_target_exits_0_within_the_budget():
     start = time.monotonic()
-    result = evalanche("--time-budget", "5", "fuzz/clean.nix")
+    result = evalanche("--time-budget", "5", "fuzz/clean/valid-input.nix")
     elapsed = time.monotonic() - start
     assert result.returncode == 0, result.stderr
     assert "0 failure signatures\n" in result.stdout
@@ -246,17 +246,6 @@ def test_clean_target_exits_0_within_the_budget():
     # The budget runs from the end of the baseline, and the baseline and
     # the schema export take a few seconds.
     assert elapsed < 30
-
-
-def test_failed_assertions_are_expected():
-    result = evalanche("--max-examples", "60", "--seed", "3", "fuzz/assertions.nix")
-    assert result.returncode == 0, result.stderr
-    assert "0 failure signatures" in result.stdout
-    assert re.search(
-        r"^  assertions  assertion  high-rejection  \d+ percent of \d+ candidates refused$",
-        result.stdout,
-        re.M,
-    )
 
 
 def test_failed_assertion_fails_the_baseline():
@@ -279,7 +268,7 @@ def test_option_reaches_both_baselines():
 
 
 def test_cross_check_records_a_differential_signature(tmp_path):
-    result = evalanche("--max-examples", "100", "fuzz/differs.nix")
+    result = evalanche("--max-examples", "100", "fuzz/planted/differs.nix")
     assert result.returncode == 1, result.stderr
     out = result.stdout
     assert "2 failure signatures, 1 found by cross-check\n" in out
@@ -296,16 +285,6 @@ def test_cross_check_records_a_differential_signature(tmp_path):
     assert "# expected  eval-error on CppNix 2.36.0, success on Lix 2.95.4" in text
     codes = {e.name: run_reproducer(text, tmp_path / "repro.nix", e).returncode for e in EVALUATORS}
     assert codes == {"cppnix": 1, "lix": 0}
-
-
-def test_timeout_signs_with_the_defined_paths():
-    result = evalanche("--eval-timeout", "1", "--max-examples", "10", "--jobs", "2", "fuzz/spin.nix")
-    assert result.returncode == 1, result.stderr
-    block = block_lines(result.stdout, 1)
-    assert block[0].split()[1:3] == ["valid-input", "timeout"]
-    assert "   paths     spin.enable" in block
-    assert "   lix       same" in block
-    assert block[block.index("   definitions") + 1 :] == ["     spin.enable = true;"]
 
 
 # Signatures and limits without an evaluator.
@@ -328,6 +307,13 @@ def test_timeout_signs_with_the_defined_paths():
 )
 def test_normalise(raw, normalised):
     assert signature.normalise(raw, "/nix/store", "/fix/dir") == normalised
+
+
+def test_normalise_replaces_the_target_root():
+    text = "- In `/src/greeter/mod.nix': 0\n- In `/src/greeterx/b.nix': 1"
+    assert signature.normalise(text, "/nix/store", None, "/src/greeter") == (
+        "- In `<root>/mod.nix': <int>\n- In `/src/greeterx/b.nix': <int>"
+    )
 
 
 def test_signature_ids():
@@ -372,3 +358,19 @@ def test_derived_limits():
     assert derive_limits(baseline(3.0, 600 * 2**20)) == harness.Limits(30.0, "1216M")
     assert derive_limits(baseline(0.1, 0), 2.5, "none") == harness.Limits(2.5, None)
     assert derive_limits(baseline(0.1, 0), None, "1G").heap == "1G"
+
+
+def test_run_line_carries_the_heap_cap():
+    assert "GC_MAXIMUM_HEAP_SIZE" not in reproducer.run_line(())
+    line = reproducer.run_line((), "256M")
+    assert "XDG_CONFIG_HOME=/nonexistent GC_MAXIMUM_HEAP_SIZE=256M nix-instantiate " in line
+    header = reproducer.Header(
+        target="t",
+        lib="l",
+        property="valid-input",
+        signature="s",
+        expected="e",
+        options=(),
+        limits=harness.Limits(10.0, None),
+    )
+    assert header.limits_line() == "timeout 10 s, output limit 256 MiB, no heap cap"

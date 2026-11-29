@@ -1,0 +1,715 @@
+"""The fixture catalogue from #29.
+
+Each row names a fixture target in `tests/fixtures/fuzz`, the arguments it
+runs with, its seed and `--max-examples`, and the result the run must give.
+`tests/test_catalogue.py` runs every row in the `fuzz` flake check, and
+`tests/seed_catalogue.py` measures the rows outside it.
+
+- **Planted rows** exit 1 with exactly the listed signatures. Each signature
+  has its exact components, its shrunk definitions, and the exit code of its
+  reproducer on each evaluator.
+- **Clean rows** exit 0 with no signature, the listed coverage entries, and
+  the listed classes in `run.outcomes`.
+- **Stopping rows** exit 2 with the listed text on stderr.
+
+`first_find` is the worst first-find count over seeds 1 to 20, and
+`max_examples` is 4 times it, kept between 50 and 500. Clean rows run 200
+examples and have no first-find count. A generator change that makes a bug
+harder to reach shows as a diff of these two numbers.
+
+A row's expectation checks the run itself, so a later property adds rows and
+expectation classes here without changing the test.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import signal
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from evalanche.evaluators import EVALUATORS
+from evalanche.signature import Signature
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fuzz"
+
+MIN_EXAMPLES = 50
+MAX_EXAMPLES = 500
+CLEAN_EXAMPLES = 200
+CAP_FACTOR = 4
+
+# A reproducer that runs longer than the run's evaluation timeout is
+# recorded as this instead of an exit code.
+TIMEOUT = "timeout"
+
+
+def cap(first_find: int) -> int:
+    """The `--max-examples` of a planted row from its worst first-find count."""
+    return min(MAX_EXAMPLES, max(MIN_EXAMPLES, CAP_FACTOR * first_find))
+
+
+@dataclass(frozen=True)
+class Run:
+    """One finished `evalanche fuzz` process."""
+
+    code: int
+    stdout: str
+    stderr: str
+
+    def report(self) -> dict:
+        return json.loads(self.stdout)
+
+
+# Expectations.
+
+
+@dataclass(frozen=True)
+class Expected:
+    """What a planted row must report for one signature.
+
+    `position` is `file:line` relative to the target root, or None when no
+    frame lies in the target. `paths` replaces the message, option and
+    position for a class without a message. `lix_outcome` is set for a
+    `differential` signature, and `type` names the refusing type of an
+    `invalid-accepted` verdict. `definitions` are the shrunk definitions as
+    the human report prints them. `reproducer` maps each evaluator to the
+    exit code of the reproducer run with its `run` line, minus the signal
+    number for a signal, or `TIMEOUT`. `expected` is text that the
+    reproducer's `expected` header line holds.
+    """
+
+    property: str
+    outcome: str
+    definitions: tuple[str, ...]
+    reproducer: dict[str, int | str]
+    message: str | None = None
+    option: str | None = None
+    position: str | None = None
+    paths: tuple[str, ...] | None = None
+    found_by: str | None = None
+    lix_outcome: str | None = None
+    type: str | None = None
+    expected: str | None = None
+
+    def signature(self) -> Signature:
+        return Signature(
+            self.property,
+            self.outcome,
+            self.message,
+            self.option,
+            self.position,
+            self.paths,
+            lix_outcome=self.lix_outcome,
+            type=self.type,
+        )
+
+
+@dataclass(frozen=True)
+class Records:
+    """The report records every row checks.
+
+    `coverage` is the exact coverage list as `(path, reason)` pairs. The
+    classes in `outcomes` must appear in `run.outcomes` for CppNix. The
+    hint records are the paths covered by a hint and the messages of the
+    `expect` entries listed as unused.
+    """
+
+    coverage: tuple[tuple[str, str], ...] = ()
+    outcomes: frozenset[str] = frozenset()
+    covered_by_hint: tuple[str, ...] = ()
+    unused_expect: tuple[str, ...] = ()
+
+    def check(self, report: dict) -> None:
+        coverage = tuple((c["path"], c["reason"]) for c in report["coverage"])
+        assert coverage == self.coverage
+        counts = report["run"]["outcomes"]
+        assert sum(counts["cppnix"].values()) == report["run"]["examples"]
+        assert "internal-error" not in counts["cppnix"]
+        assert self.outcomes <= counts["cppnix"].keys(), counts
+        hints = report["hints"]
+        covered = tuple(c["path"] for c in hints["coveredByHint"]) if hints else ()
+        unused = tuple(e["message"] for e in hints["unusedExpect"]) if hints else ()
+        assert covered == self.covered_by_hint
+        assert unused == self.unused_expect
+
+
+@dataclass(frozen=True)
+class Planted:
+    """Exit 1 with exactly `signatures`, in report order.
+
+    `layout` holds, for each signature block of the human report, its lines
+    from the class line to the `lix` line. One row per class carries it, so
+    the human layout is checked once per class.
+    """
+
+    signatures: tuple[Expected, ...]
+    records: Records = Records()
+    layout: tuple[tuple[str, ...], ...] | None = None
+
+    def check(self, row: Row, run: Run, tmp_path: Path) -> None:
+        assert run.code == 1, run.stderr
+        report = run.report()
+        assert report["exit"] == 1
+        self.records.check(report)
+        failures = report["failures"]
+        got = [(f["property"], f["outcome"], f["signature"]) for f in failures]
+        want = [(e.property, e.outcome, signature_json(e)) for e in self.signatures]
+        assert got == want
+        for expected, failure in zip(self.signatures, failures, strict=True):
+            assert failure["id"] == expected.signature().id
+            assert failure["foundBy"] == expected.found_by
+            if expected.lix_outcome is not None:
+                assert failure["evaluators"]["lix"]["outcome"] == expected.lix_outcome
+            assert failure["shrunk"]
+            assert definitions(failure["definitions"]) == expected.definitions
+            text = failure["reproducer"]["text"]
+            if expected.expected is not None:
+                assert f"# expected  {expected.expected}" in text
+            codes = reproducer_codes(text, report, tmp_path)
+            assert codes == expected.reproducer
+        if self.layout is not None:
+            human = row.execute(json=False)
+            assert human.code == 1, human.stderr
+            check_layout(human.stdout, self.layout)
+
+
+@dataclass(frozen=True)
+class Clean:
+    """Exit 0 with no signature."""
+
+    records: Records = Records()
+
+    def check(self, row: Row, run: Run, tmp_path: Path) -> None:
+        assert run.code == 0, run.stderr
+        report = run.report()
+        assert report["exit"] == 0
+        assert report["failures"] == []
+        self.records.check(report)
+
+
+@dataclass(frozen=True)
+class Stops:
+    """Exit 2 with every text in `stderr` and none in `absent`."""
+
+    stderr: tuple[str, ...]
+    absent: tuple[str, ...] = ()
+
+    def check(self, row: Row, run: Run, tmp_path: Path) -> None:
+        assert run.code == 2, run.stderr
+        assert run.stdout == ""
+        for text in self.stderr:
+            assert text in run.stderr
+        for text in self.absent:
+            assert text not in run.stderr
+
+
+@dataclass(frozen=True)
+class Row:
+    """One catalogue row.
+
+    `target` is the target arguments, relative to `tests/fixtures/fuzz`.
+    `args` are further `fuzz` arguments, which `--json`, `--seed` and
+    `--max-examples` follow.
+    """
+
+    case: str
+    target: tuple[str, ...]
+    expect: Planted | Clean | Stops
+    seed: int = 1
+    max_examples: int = CLEAN_EXAMPLES
+    first_find: int | None = None
+    args: tuple[str, ...] = ()
+
+    def argv(
+        self, *, json: bool = True, seed: int | None = None, max_examples: int | None = None
+    ) -> list[str]:
+        return [
+            "evalanche",
+            "fuzz",
+            *self.args,
+            *(["--json"] if json else []),
+            "--seed",
+            str(self.seed if seed is None else seed),
+            "--max-examples",
+            str(self.max_examples if max_examples is None else max_examples),
+            *self.target,
+        ]
+
+    def execute(self, *, json: bool = True, extra: tuple[str, ...] = (), **kw) -> Run:
+        argv = self.argv(json=json, **kw)
+        argv[2:2] = extra
+        done = subprocess.run(argv, cwd=FIXTURES, capture_output=True, text=True, check=False)
+        return Run(done.returncode, done.stdout, done.stderr)
+
+
+def signature_json(expected: Expected) -> dict:
+    return {
+        "message": expected.message,
+        "option": expected.option,
+        "position": expected.position if expected.paths is None else None,
+        "paths": None if expected.paths is None else list(expected.paths),
+        "type": expected.type,
+    }
+
+
+def definitions(texts: list[str]) -> tuple[str, ...]:
+    """The definition lines of the report's modules, without the braces and
+    the indent, as the human report prints them."""
+    out = []
+    for text in texts:
+        out += [line.removeprefix("  ") for line in text.splitlines()[1:-1]]
+    return tuple(out)
+
+
+def reproducer_codes(text: str, report: dict, tmp_path: Path) -> dict[str, int | str]:
+    """The exit code of the reproducer on each evaluator, run with the
+    command on its `run` line as a user would paste it. A run longer than
+    the evaluation timeout is `TIMEOUT`. Stderr goes to a file, since an
+    output-limit reproducer prints hundreds of megabytes."""
+    path = tmp_path / "repro.nix"
+    path.write_text(text)
+    line = next(l for l in text.splitlines() if l.startswith("# run"))
+    timeout = report["limits"]["timeout"]
+    codes: dict[str, int | str] = {}
+    for evaluator in EVALUATORS:
+        binary = str(evaluator.bin_dir() / "nix-instantiate")
+        words = [
+            binary if w == "nix-instantiate" else str(path) if w == "THIS_FILE" else w
+            for w in shlex.split(line.removeprefix("# run"))
+        ]
+        log = tmp_path / f"repro-{evaluator.name}.log"
+        with log.open("wb") as stderr:
+            try:
+                done = subprocess.run(
+                    words, stdout=subprocess.DEVNULL, stderr=stderr, timeout=timeout, check=False
+                )
+                codes[evaluator.name] = done.returncode
+            except subprocess.TimeoutExpired:
+                codes[evaluator.name] = TIMEOUT
+        log.unlink()
+    return codes
+
+
+def check_layout(stdout: str, layout: tuple[tuple[str, ...], ...]) -> None:
+    lines = stdout.splitlines()
+    starts = [
+        i
+        for i, line in enumerate(lines)
+        if len(line.split()) == 4 and line.split()[0].isdigit() and not line.startswith(" ")
+    ]
+    assert len(starts) == len(layout)
+    for start, want in zip(starts, layout, strict=True):
+        header = lines[start].split()
+        end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("   lix "))
+        assert tuple(["  ".join(header[1:3]), *lines[start + 1 : end + 1]]) == want
+
+
+# The rows.
+
+BOTH_1 = {"cppnix": 1, "lix": 1}
+BOTH_0 = {"cppnix": 0, "lix": 0}
+BOTH_TIMEOUT = {"cppnix": TIMEOUT, "lix": TIMEOUT}
+HINTS = ("-f", "planted/targets.nix")
+NO_HINTS = ("--no-hints",)
+
+
+def eval_error(message, option, position, definitions, reproducer=BOTH_1, **kw) -> Expected:
+    return Expected(
+        "valid-input",
+        "eval-error",
+        definitions,
+        reproducer,
+        message=message,
+        option=option,
+        position=position,
+        **kw,
+    )
+
+
+def by_paths(outcome, paths, definitions, reproducer, **kw) -> Expected:
+    return Expected("valid-input", outcome, definitions, reproducer, paths=paths, **kw)
+
+
+# The cross-check signature of `differs`, which its CppNix signature
+# names in the `lix` line.
+DIFFERS_CROSS_CHECK = Expected(
+    "differential",
+    "eval-error",
+    ("differs.enable = true;",),
+    {"cppnix": 1, "lix": 0},
+    message="planted failure outside Lix",
+    option="differs.result",
+    position="differs.nix:16",
+    found_by="valid-input",
+    lix_outcome="success",
+)
+
+VALID_INPUT_ROWS = (
+    Row(
+        "head-empty-list",
+        ("planted/head-empty-list.nix",),
+        Planted(
+            (
+                eval_error(
+                    "'builtins.head' called on an empty list",
+                    "greeter.banner",
+                    "head-empty-list.nix:20",
+                    ("greeter.enable = true;", "greeter.hosts = [ ];"),
+                ),
+            ),
+            layout=(
+                (
+                    "valid-input  eval-error",
+                    "   'builtins.head' called on an empty list",
+                    "   option    greeter.banner",
+                    "   at        head-empty-list.nix:20:55",
+                    "   cppnix    exit 1",
+                    "   lix       exit 1, list index 0 is out of bounds",
+                ),
+            ),
+        ),
+        first_find=47,
+        max_examples=188,
+),
+    Row(
+        "int-overflow",
+        ("planted/int-overflow.nix",),
+        Planted(
+            (
+                eval_error(
+                    "integer overflow in multiplying <int> * <int>",
+                    "server.rendered",
+                    "int-overflow.nix:19",
+                    ("server.timeout = 9223372036854775807;",),
+                ),
+            )
+        ),
+        first_find=6,
+        max_examples=50,
+),
+    Row(
+        "target-rejection",
+        ("planted/target-rejection.nix",),
+        Planted(
+            (
+                eval_error(
+                    "A definition for option `derived' is not of type "
+                    "`positive integer, meaning >0'. Definition values:\n"
+                    "- In `<root>/target-rejection.nix': <int>",
+                    "derived",
+                    None,
+                    ("a = 0;",),
+                ),
+            )
+        ),
+        first_find=69,
+        max_examples=276,
+),
+    Row(
+        "missing-attr",
+        ("planted/missing-attr.nix",),
+        Planted(
+            (
+                eval_error(
+                    "attribute <name> missing",
+                    "accounts.summary",
+                    "missing-attr.nix:26",
+                    ('accounts.users."" = { };',),
+                ),
+            )
+        ),
+        first_find=4,
+        max_examples=50,
+),
+    Row(
+        "timeout",
+        ("planted/timeout.nix",),
+        Planted(
+            (
+                by_paths(
+                    "timeout",
+                    ("spin.enable",),
+                    ("spin.enable = true;",),
+                    BOTH_TIMEOUT,
+                    expected="timeout after 1 s on CppNix",
+                ),
+            ),
+            layout=(
+                (
+                    "valid-input  timeout",
+                    "   paths     spin.enable",
+                    "   cppnix    timed out after 1 s",
+                    "   lix       same",
+                ),
+            ),
+        ),
+        args=("--eval-timeout", "1"),
+        first_find=12,
+        max_examples=50,
+),
+    Row(
+        "stack-overflow",
+        ("planted/stack-overflow.nix",),
+        Planted(
+            (
+                Expected(
+                    "valid-input",
+                    "stack-overflow",
+                    ("recurse.enable = true;",),
+                    BOTH_1,
+                    message="stack overflow; max-call-depth exceeded",
+                    option="recurse.result",
+                    position="stack-overflow.nix:5",
+                ),
+            ),
+            layout=(
+                (
+                    "valid-input  stack-overflow",
+                    "   stack overflow; max-call-depth exceeded",
+                    "   option    recurse.result",
+                    "   at        stack-overflow.nix:5:14",
+                    "   cppnix    exit 1",
+                    "   lix       same",
+                ),
+            ),
+        ),
+        first_find=12,
+        max_examples=50,
+),
+    # The `run` line carries the heap cap, so CppNix aborts with SIGABRT
+    # and Lix exits 1.
+    Row(
+        "out-of-memory",
+        ("planted/out-of-memory.nix",),
+        Planted(
+            (
+                by_paths(
+                    "out-of-memory",
+                    ("memory.enable",),
+                    ("memory.enable = true;",),
+                    {"cppnix": -signal.SIGABRT, "lix": 1},
+                ),
+            ),
+            layout=(
+                (
+                    "valid-input  out-of-memory",
+                    "   paths     memory.enable",
+                    "   cppnix    signal 6",
+                    "   lix       same",
+                ),
+            ),
+        ),
+        first_find=12,
+        max_examples=50,
+),
+    # The output limit has no form on the `run` line, so the reproducer
+    # succeeds on both evaluators and its header names the limit.
+    Row(
+        "output-limit",
+        ("planted/output-limit.nix",),
+        Planted(
+            (
+                by_paths(
+                    "output-limit",
+                    ("chatty.enable",),
+                    ("chatty.enable = true;",),
+                    BOTH_0,
+                    expected="output-limit at 256 MiB on CppNix",
+                ),
+            ),
+            layout=(
+                (
+                    "valid-input  output-limit",
+                    "   paths     chatty.enable",
+                    "   cppnix    killed at the output limit",
+                    "   lix       same",
+                ),
+            ),
+        ),
+        first_find=12,
+        max_examples=50,
+),
+    Row(
+        "differs",
+        ("planted/differs.nix",),
+        Planted(
+            (
+                eval_error(
+                    "planted failure outside Lix",
+                    "differs.result",
+                    "differs.nix:16",
+                    ("differs.enable = true;",),
+                    {"cppnix": 1, "lix": 0},
+                ),
+                DIFFERS_CROSS_CHECK,
+            ),
+            layout=(
+                (
+                    "valid-input  eval-error",
+                    "   planted failure outside Lix",
+                    "   option    differs.result",
+                    "   at        differs.nix:16:7",
+                    "   cppnix    exit 1",
+                    "   lix       different outcome, see differential "
+                    + DIFFERS_CROSS_CHECK.signature().id,
+                ),
+                (
+                    "differential  eval-error",
+                    "   found by valid-input",
+                    "   planted failure outside Lix",
+                    "   option    differs.result",
+                    "   at        differs.nix:16:7",
+                    "   cppnix    exit 1, eval-error",
+                    "   lix       exit 0, success",
+                ),
+            ),
+        ),
+        first_find=12,
+        max_examples=50,
+),
+    Row(
+        "interrupt-throw",
+        ("planted/interrupt-throw.nix",),
+        Planted(
+            (
+                eval_error(
+                    "interrupted by the user",
+                    "interrupt.result",
+                    "interrupt-throw.nix:14",
+                    ("interrupt.enable = true;",),
+                ),
+            )
+        ),
+        first_find=12,
+        max_examples=50,
+),
+    Row(
+        "internal-error",
+        ("planted/internal-error.nix",),
+        Stops(
+            (
+                "evalanche: internal error: cppnix printed a stderr line over the "
+                "64 MiB line limit",
+                "noisy.enable = true;",
+            ),
+            absent=("blamed the generated module",),
+        ),
+        first_find=12,
+        max_examples=50,
+),
+)
+
+CLEAN_ROWS = (
+    Row("valid-input", ("clean/valid-input.nix",), Clean(Records(outcomes=frozenset({"success"})))),
+    Row(
+        "coverage-gap",
+        ("clean/coverage-gap.nix",),
+        Clean(
+            Records(
+                coverage=(("sites.hosts.<name>.kind", "unknown-type"),),
+                outcomes=frozenset({"success", "coverage-gap"}),
+            )
+        ),
+    ),
+    Row(
+        "assertion",
+        ("clean/assertion.nix",),
+        Clean(
+            Records(
+                coverage=(("assertions", "high-rejection"),),
+                outcomes=frozenset({"success", "assertion-failed"}),
+            )
+        ),
+    ),
+)
+
+# Each hints case runs as it is and with `--no-hints`, at the same seed.
+HINT_ROWS = (
+    Row(
+        "hint-reaches-bug",
+        (*HINTS, "hint-reaches-bug"),
+        Planted(
+            (
+                eval_error(
+                    "attribute <name> missing",
+                    "site.port",
+                    "hint-reaches-bug.nix:29",
+                    ('site.kind = "redirect";',),
+                ),
+            ),
+            Records(covered_by_hint=("site.kind",)),
+        ),
+        first_find=15,
+        max_examples=60,
+),
+    Row(
+        "hint-reaches-bug/no-hints",
+        (*HINTS, "hint-reaches-bug"),
+        Clean(Records(coverage=(("site.kind", "unknown-type"),))),
+        args=NO_HINTS,
+    ),
+    Row(
+        "expect-silences",
+        (*HINTS, "expect-silences"),
+        Clean(Records(outcomes=frozenset({"success", "expected-error"}))),
+    ),
+    Row(
+        "expect-silences/no-hints",
+        (*HINTS, "expect-silences"),
+        Planted(
+            (
+                eval_error(
+                    "greeter: hosts must not be empty",
+                    "greeter.banner",
+                    "expect-silences.nix:22",
+                    ("greeter.enable = true;", "greeter.hosts = [ ];"),
+                ),
+            )
+        ),
+        args=NO_HINTS,
+        first_find=47,
+        max_examples=188,
+),
+    Row(
+        "unused-expect",
+        (*HINTS, "unused-expect"),
+        Clean(Records(outcomes=frozenset({"success"}), unused_expect=("clean: never thrown",))),
+    ),
+    Row(
+        "unused-expect/no-hints",
+        (*HINTS, "unused-expect"),
+        Clean(Records(outcomes=frozenset({"success"}))),
+        args=NO_HINTS,
+    ),
+    Row(
+        "python-pair",
+        (*HINTS, "python-pair"),
+        Planted(
+            (
+                eval_error(
+                    "'builtins.head' called on an empty list",
+                    "range.first",
+                    "python-pair.nix:32",
+                    ("range.low = 1025;", "range.high = 1024;"),
+                ),
+            ),
+            Records(covered_by_hint=("range.high", "range.low")),
+        ),
+        first_find=15,
+        max_examples=60,
+),
+    Row(
+        "python-pair/no-hints",
+        (*HINTS, "python-pair"),
+        Clean(
+            Records(
+                coverage=(("range.high", "unknown-type"), ("range.low", "unknown-type")),
+            )
+        ),
+        args=NO_HINTS,
+    ),
+)
+
+ROWS: tuple[Row, ...] = VALID_INPUT_ROWS + CLEAN_ROWS + HINT_ROWS

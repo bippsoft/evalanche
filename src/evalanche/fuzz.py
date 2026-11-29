@@ -226,6 +226,9 @@ class RunResult:
     seed: int
     unused_expect: list[hints.Expect] = field(default_factory=list)
     invalid: InvalidCounts = field(default_factory=lambda: InvalidCounts(0.0))
+    # Results per outcome class for each evaluator. CppNix counts the
+    # examples and Lix counts the cross-check evaluations.
+    outcomes: dict[str, dict[str, int]] = field(default_factory=dict)
 
 
 @dataclass
@@ -322,6 +325,7 @@ class Fuzzer:
         self.candidates: dict[str, Candidate] = {}
         self.examples = 0
         self.counts: Counter[tuple] = Counter()
+        self.outcomes: dict[str, Counter[Outcome]] = {CPPNIX.name: Counter(), LIX.name: Counter()}
         self.order: list[tuple] = []
         self.smallest: dict[tuple, Candidate] = {}
         self.shrunk: dict[tuple, Candidate] = {}
@@ -503,6 +507,7 @@ class Fuzzer:
                 self.record(candidate, evaluated)
                 if evaluated.outcome is Outcome.INTERNAL_ERROR:
                     self.internal = (candidate, evaluated)
+                    self.progress(f"fuzz: internal error at example {self.examples}")
                     raise InternalError()
                 key = self.finding(candidate, evaluated)
                 if key is not None:
@@ -517,12 +522,14 @@ class Fuzzer:
             if evaluated.outcome is Outcome.SUCCESS:
                 verdict = self.signer.invalid_accepted(candidate.marks[0])
                 self.progress(
-                    f"fuzz: new signature, {verdict.outcome}: {verdict.message} at {verdict.option}"
+                    f"fuzz: new signature at example {self.examples}, "
+                    f"{verdict.outcome}: {verdict.message} at {verdict.option}"
                 )
             else:
                 message = self.signer.message(evaluated.result) or "no message"
                 self.progress(
-                    f"fuzz: new signature, {evaluated.outcome}: {message.splitlines()[0]}"
+                    f"fuzz: new signature at example {self.examples}, "
+                    f"{evaluated.outcome}: {message.splitlines()[0]}"
                 )
         self.counts[key] += 1
         smallest = self.smallest.get(key)
@@ -535,8 +542,10 @@ class Fuzzer:
             pass
 
     def record(self, candidate: Candidate, evaluated: Evaluated) -> None:
-        """Count the candidate toward the rejection rates."""
+        """Count the candidate toward the outcome counts and the rejection
+        rates."""
         outcome = evaluated.outcome
+        self.outcomes[CPPNIX.name][outcome] += 1
         if outcome is Outcome.EXPECTED_ERROR:
             self.expect.count(evaluated.result)
         defined = self.placeholders.defined(candidate.config)
@@ -604,6 +613,8 @@ class Fuzzer:
             cppnix = self.cache[candidate.text]
             signature, mark = self.sign(candidate, cppnix)
             lix = self.evaluate_one(self.lix, candidate)
+            if lix is not None:
+                self.outcomes[LIX.name][lix.outcome] += 1
             failure = Failure(
                 signature=signature,
                 found_by=None,
@@ -731,6 +742,10 @@ class Fuzzer:
             seed=seed,
             unused_expect=self.expect.unused(),
             invalid=self.invalid,
+            outcomes={
+                name: {str(o): counts[o] for o in Outcome if counts[o]}
+                for name, counts in self.outcomes.items()
+            },
         )
 
     def unchecked(self) -> list[Failure]:

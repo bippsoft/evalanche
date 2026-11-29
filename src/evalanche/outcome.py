@@ -152,25 +152,57 @@ def classify(
     return Outcome.CRASH
 
 
+class InternalCause(enum.Enum):
+    """Why a result is an `internal-error`. Only `LINE_LIMIT` comes from
+    the target, and the others blame evalanche or the user."""
+
+    LINE_LIMIT = "line-limit"
+    INTERRUPTED = "interrupted"
+    UNKNOWN_OPTION = "unknown-option"
+    SYNTAX_ERROR = "syntax-error"
+
+
+# The frame each evaluator puts on a `throw` from Nix code: CppNix 2.36.0
+# names the builtin and Lix 2.95.4 names an explicit throw.
+THROW_FRAMES = ("while calling the 'throw' builtin", "caused by explicit throw")
+
+
 def internal_error(
     result: RawResult, text: str | None, generated_sources: Collection[str]
 ) -> bool:
+    return internal_cause(result, text, generated_sources) is not None
+
+
+def internal_cause(
+    result: RawResult, text: str | None, generated_sources: Collection[str]
+) -> InternalCause | None:
+    """The cause of an `internal-error`, or None for any other class."""
     if result.line_limit_exceeded:
-        return True
+        return InternalCause.LINE_LIMIT
     if text is None:
-        return False
-    if "interrupted by the user" in text:
-        return True
+        return None
+    # Target code can throw this text. The trace then shows the throw, and
+    # the result is an ordinary `eval-error`.
+    if "interrupted by the user" in text and not thrown(result):
+        return InternalCause.INTERRUPTED
     # A freeform submodule accepts an unknown name, so this message means
     # the generator defined an option that is not there.
     if UNKNOWN_OPTION.match(text) and any(map(is_generated, definition_files(text))):
-        return True
+        return InternalCause.UNKNOWN_OPTION
     error = result.error
-    return (
+    if (
         text.startswith("syntax error")
         and error is not None
         and error_file(error) in generated_sources
-    )
+    ):
+        return InternalCause.SYNTAX_ERROR
+    return None
+
+
+def thrown(result: RawResult) -> bool:
+    """Whether the innermost trace frame is a `throw` in Nix code."""
+    trace = result.trace
+    return bool(trace) and strip_ansi(trace[0].raw_msg).strip() in THROW_FRAMES
 
 
 def error_file(error: Message) -> str | None:

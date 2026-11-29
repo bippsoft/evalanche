@@ -13,6 +13,7 @@ selection arrive in M2.
 [c18]: https://github.com/bippsoft/evalanche/issues/18#issuecomment-7246808096
 [c19]: https://github.com/bippsoft/evalanche/issues/19#issuecomment-7246832744
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
+[c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 
@@ -48,6 +49,16 @@ types to bounds or rules, strategy parameters and near misses. It covers
 `ints.*`, `port`, `numbers.*`, `nonEmptyListOf`, `nonEmptyStr`,
 `singleLineStr`, `passwdEntry`, `shellPackage` and `luaInline`. Settled in
 [#17][c17] and [#23][c23].
+
+## Catalogue row
+
+One entry of `tests/catalogue.py`, holding a case's arguments, seed, example
+cap, worst first-find count and expected result. Settled in [#29][c29].
+
+## Clean case
+
+A fixture module on which the fuzzer must report no signature. Settled in
+[#29][c29].
 
 ## Configuration isolation
 
@@ -131,11 +142,22 @@ The set of components that groups failures as one bug. These are the property,
 the outcome class and further components that depend on the class. Settled in
 [#14][c14].
 
+## First-find count
+
+The number of examples a run takes to first reach a case's signature at a
+given seed. A catalogue row stores the worst count over seeds 1 to 20.
+Settled in [#29][c29].
+
 ## Fixed settings
 
 The nine settings the harness passes as `--option` on every evaluation, each
 given explicitly even where it equals the evaluator default. A user override
 follows them. Settled in [#39][c39].
+
+## Fixture catalogue
+
+The set of planted and clean fixture modules and the `tests/catalogue.py`
+table that drives them. Settled in [#29][c29].
 
 ## Fixture directory
 
@@ -177,7 +199,9 @@ The merged hints of a target, its `--hints` files and its Python file. A later
 ## Internal error
 
 The outcome class `internal-error`, for a result that blames evalanche itself.
-It stops the run with exit `2`. Settled in [#16][c16].
+It stops the run with exit `2`. Settled in [#16][c16]. A stderr line over the
+line limit is caused by the target, and the message names that cause, as
+settled in [#29][c29].
 
 ## Invalid mode
 
@@ -225,7 +249,9 @@ draws it. Built in [#35][i35].
 ## Normalised message
 
 The CppNix message with ANSI codes stripped and literals replaced by `<int>`,
-`<float>`, `<name>`, `<store-path>` and `<fixture>`. Settled in [#14][c14].
+`<float>`, `<name>`, `<store-path>`, `<fixture>` and `<root>`. Settled in
+[#14][c14]. `<root>` replaces the target root, which lib prints in the
+definition list of a type check.
 
 ## Option selection
 
@@ -247,6 +273,11 @@ The single class assigned to one raw evaluation result, such as `success`,
 fixed order. Settled in [#16][c16]. `expected-error` became the twelfth class
 in [#19][c19].
 
+## Outcome counts
+
+`run.outcomes` in the JSON report, the number of results of each outcome
+class per evaluator. Settled in [#29][c29].
+
 ## Output limit
 
 The bound on an evaluation's output, 256 MiB in total and 64 MiB per line. An
@@ -263,6 +294,11 @@ coverage list prints it. Settled in [#19][c19].
 Module paths on the command line that stand for a `"modules"` target with the
 pinned `lib`. The paths form one target in the order given and also serve as
 its name. Settled in [#15][c15a].
+
+## Planted case
+
+A fixture module with one deliberate bug and the exact signature the fuzzer
+must report for it. Settled in [#29][c29].
 
 ## Position
 

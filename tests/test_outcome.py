@@ -14,7 +14,7 @@ from pathlib import Path
 
 from evalanche.evaluators import CPPNIX, LIX, pinned_lib
 from evalanche.harness import Evaluation, Expression, File, Limits, Message, RawResult, evaluate
-from evalanche.outcome import Kind, Outcome, classify, error_text
+from evalanche.outcome import InternalCause, Kind, Outcome, classify, error_text, internal_cause
 
 UNSAFE_EXEC = (("allow-unsafe-native-code-during-evaluation", "true"),)
 HOST_PATH = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
@@ -169,6 +169,14 @@ class OutcomeCases:
             line_limit=1000,
         )
         self.assertClass(result, Outcome.INTERNAL_ERROR)
+        self.assertIs(internal_cause(result, error_text(result), ()), InternalCause.LINE_LIMIT)
+
+    def test_thrown_interrupt_text_is_an_eval_error(self):
+        """Target code can throw the text an interrupt prints. The trace
+        shows the throw, so the result is not an internal error."""
+        result = self.run_expr('if true then throw "interrupted by the user" else 1')
+        self.assertEqual(result.raw_msg, "interrupted by the user")
+        self.assertClass(result, Outcome.EVAL_ERROR)
 
     def test_internal_error_from_unknown_generated_option(self):
         result = self.modules(generated(1, "nope = 1;"), attr="port")
@@ -304,6 +312,7 @@ class SyntheticShapes(unittest.TestCase):
     def test_interrupted_is_an_internal_error(self):
         result = synthetic(exit_code=1, error=message("interrupted by the user"), messages=1)
         self.assertEqual(classify(result), Outcome.INTERNAL_ERROR)
+        self.assertIs(internal_cause(result, error_text(result), ()), InternalCause.INTERRUPTED)
 
     def test_kinds(self):
         self.assertEqual(Outcome.INTERNAL_ERROR.kind, Kind.INTERNAL)

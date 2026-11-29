@@ -16,7 +16,17 @@ import sys
 import time
 from pathlib import Path
 
-from evalanche import __version__, coverage, fuzz, harness, hints, report, strategies, targets
+from evalanche import (
+    __version__,
+    coverage,
+    fuzz,
+    harness,
+    hints,
+    outcome,
+    report,
+    strategies,
+    targets,
+)
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
 from evalanche.signature import VALID_INPUT
 
@@ -445,13 +455,23 @@ def run_fuzz(args: argparse.Namespace) -> int:
 
 
 def internal_error(fuzzer: fuzz.Fuzzer) -> int:
-    """Report the result that blamed evalanche and stop with exit 2."""
+    """Report the `internal-error` result and stop with exit 2. A cause in
+    the target is named, and any other cause blames the generated module."""
     candidate, evaluated = fuzzer.internal
+    result = evaluated.result
+    cause = outcome.internal_cause(result, outcome.error_text(result), (candidate.path,))
+    if cause is outcome.InternalCause.LINE_LIMIT:
+        limit = harness.DEFAULT_LINE_LIMIT // 2**20
+        return error(
+            "internal error",
+            f"{result.evaluator} printed a stderr line over the {limit} MiB line limit, "
+            "which the target writes with `builtins.trace` or a warning\n\n"
+            f"{candidate.text}",
+        )
     message = report.raw_message(evaluated) or report.status(evaluated)
     return error(
         "internal error",
-        f"{evaluated.result.evaluator} blamed the generated module\n"
-        f"{message}\n\n{candidate.text}",
+        f"{result.evaluator} blamed the generated module\n{message}\n\n{candidate.text}",
     )
 
 

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from evalanche import __version__, coverage, harness, hints, reproducer, targets
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
+from evalanche.outcome import Outcome
 from evalanche.signature import DIFFERENTIAL, INVALID_MESSAGE, SCHEME, Signer, has_message
 from evalanche.values import INDENT, to_nix
 
@@ -119,16 +120,27 @@ def raw_message(evaluated: Evaluated | None) -> str | None:
 def expected(context: Context, failure: Failure) -> str:
     if failure.mark is not None:
         return accepted(context, failure)
-    cpp = f"{failure.cppnix.outcome} on {context.evaluator('cppnix')}"
+    cpp_outcome = outcome_text(context, failure.cppnix.outcome)
+    cpp = f"{cpp_outcome} on {context.evaluator('cppnix')}"
     lix = failure.lix
     if lix is None:
         return f"{cpp}, Lix not run"
     if lix.outcome is not failure.cppnix.outcome:
-        return f"{cpp}, {lix.outcome} on {context.evaluator('lix')}"
+        return f"{cpp}, {outcome_text(context, lix.outcome)} on {context.evaluator('lix')}"
     signer = context.signer
     if signer.message(lix.result) == signer.message(failure.cppnix.result):
-        return f"{failure.cppnix.outcome} on {context.evaluator('cppnix')} and {context.evaluator('lix')}"
+        return f"{cpp_outcome} on {context.evaluator('cppnix')} and {context.evaluator('lix')}"
     return f"{cpp}, and on {context.evaluator('lix')} as `{raw_message(lix)}`"
+
+
+def outcome_text(context: Context, outcome: Outcome) -> str:
+    """The outcome with the limit it depends on, since the reproducer's
+    command line carries neither the timeout nor the output limit."""
+    if outcome is Outcome.TIMEOUT and context.limits.timeout is not None:
+        return f"timeout after {context.limits.timeout:g} s"
+    if outcome is Outcome.OUTPUT_LIMIT:
+        return f"output-limit at {reproducer.mib(harness.DEFAULT_OUTPUT_LIMIT)}"
+    return str(outcome)
 
 
 def accepted(context: Context, failure: Failure) -> str:
@@ -178,6 +190,7 @@ def reproducer_text(context: Context, failure: Failure) -> str:
         expected=expected(context, failure),
         options=context.options,
         hints=hints_line(context),
+        limits=context.limits,
     )
     throw = accepted_throw(failure) if failure.mark is not None else None
     return reproducer.render(
@@ -441,6 +454,7 @@ def to_json(context: Context) -> dict:
             "stopped": run.stopped,
             "seed": run.seed,
             "invalid": run.invalid.to_json(),
+            "outcomes": run.outcomes,
         },
         "coverage": [entry.to_json() for entry in context.coverage],
         "hints": hints_json(context),

@@ -2,8 +2,11 @@
 
 A reproducer is a standalone Nix file for one signature. Its header names
 the target, the lib, the property, the signature, the expected outcome on
-each evaluator, the user overrides, the isolated `run` command and the plain
-command. The body binds `target`, then the generated modules, and evaluates
+each evaluator, the user overrides, the limits of the fuzzing run, the
+isolated `run` command and the plain command. The `run` command caps the
+heap at the run's size, and the plain command does not. The timeout and the
+output limit have no portable form on a command line, so the header records
+them and the expected outcome names the one that applies. The body binds `target`, then the generated modules, and evaluates
 the configuration the way `targets.nix` does, so a reproducer gives the
 same message as the fuzzing run. The reproducer of an `invalid-accepted`
 verdict forces the configuration with `deepSeq` and then throws the text
@@ -33,12 +36,18 @@ ISOLATION = (
 PLAIN = "nix-instantiate --eval --strict THIS_FILE (reads the host Nix configuration)"
 
 
-def run_line(options: Sequence[tuple[str, str]]) -> str:
-    """The isolated command with the fixed settings and the user overrides."""
+def run_line(options: Sequence[tuple[str, str]], heap: str | None = None) -> str:
+    """The isolated command with the fixed settings and the user overrides.
+    With `heap`, the command caps the Boehm heap at the size the run used."""
     words = ["nix-instantiate", "--eval", "--strict"]
     for name, value in (*harness.FIXED_SETTINGS, *options):
         words += ["--option", name, value]
-    return f"{ISOLATION} {shlex.join(words)} THIS_FILE"
+    cap = f" GC_MAXIMUM_HEAP_SIZE={shlex.quote(heap)}" if heap is not None else ""
+    return f"{ISOLATION}{cap} {shlex.join(words)} THIS_FILE"
+
+
+def mib(size: int) -> str:
+    return f"{size // 2**20} MiB" if size % 2**20 == 0 else f"{size} bytes"
 
 
 def one_line(text: str) -> str:
@@ -117,6 +126,21 @@ class Header:
     expected: str
     options: Sequence[tuple[str, str]]
     hints: str | None = None
+    # The limits of the fuzzing run. The `run` line carries the heap cap,
+    # and the timeout and the output limit are recorded in the header.
+    limits: harness.Limits | None = None
+    output_limit: int = harness.DEFAULT_OUTPUT_LIMIT
+
+    def limits_line(self) -> str | None:
+        if self.limits is None:
+            return None
+        timeout = self.limits.timeout
+        parts = [
+            f"timeout {timeout:g} s" if timeout is not None else "no timeout",
+            f"output limit {mib(self.output_limit)}",
+            f"heap {self.limits.heap}" if self.limits.heap is not None else "no heap cap",
+        ]
+        return ", ".join(parts)
 
 
 def render(
@@ -143,7 +167,8 @@ def render(
         f"# expected  {one_line(header.expected)}",
         f"# options   {options}",
         *([f"# hints     {header.hints}"] if header.hints is not None else []),
-        f"# run       {run_line(header.options)}",
+        *([f"# limits    {header.limits_line()}"] if header.limits is not None else []),
+        f"# run       {run_line(header.options, header.limits.heap if header.limits else None)}",
         f"# plain     {PLAIN}",
     ]
     binding, extra_args = target_binding(loaded)

@@ -783,7 +783,9 @@ class HintTable:
         self.type_hints = type_hints
         self.module = module
         self._order_independent = order_independent
-        self.prefixes = {k[:i] for k in path_hints for i in range(len(k) + 1)}
+        # A group hint needs its prefixes tracked as well, or a hint set
+        # with only group hints never reaches the generator.
+        self.prefixes = {k[:i] for k in (*path_hints, *groups) for i in range(len(k) + 1)}
         self._effective: dict[tuple, Effective | None] = {}
 
     @classmethod
