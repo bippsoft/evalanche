@@ -147,61 +147,103 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Both hosts start from CppNix. The Lix host then swaps the daemon.
       - name: Install CppNix
-        if: matrix.daemon == 'cppnix'
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
+          github_access_token: ${{ github.token }}
           extra_nix_config: |
             fallback = true
             download-attempts = 10
-      # The official Lix installer, which the script at install.lix.systems
-      # downloads, run directly so that both it and the Lix release it
-      # installs are checked against a sha256. A new installer upstream fails
-      # the check until the hash here is updated.
+      # Lix comes from `lixPackageSets.lix_2_96` in the nixpkgs that
+      # flake.lock pins, the same set that gives `EVALANCHE_LIX_2_96_BIN`, so
+      # the host moves only with a lock update. The package goes into a
+      # profile of its own, and its units replace the CppNix ones. The Lix
+      # `nix-daemon.socket` hands each connection to a `nix-daemon@.service`
+      # instance, which reads its protocol from `LISTEN_FDNAMES`. systemd
+      # before 257 names an `Accept=yes` connection `connection` and ignores
+      # `FileDescriptorName=`, and ubuntu-24.04 ships systemd 255, so every
+      # instance fails with `unsupported daemon protocol connection`. The job
+      # runs the Lix `nix-daemon.service` instead, which listens on the socket
+      # path itself and conflicts with `nix-daemon.socket`.
       - name: Install Lix
         if: matrix.daemon == 'lix'
-        env:
-          LIX_VERSION: 2.96.0
-          LIX_SHA256: 209d955d6abeeeb0e858687b6cafe9a869186ca1de205a5e1c30f70bb2030d82
-          INSTALLER_SHA256: 57564e78a6d57126661fe5e793de70a72bacf9835ddb7c5c0cbfadf3db21545e
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          installer="$RUNNER_TEMP/lix-installer"
-          tarball="$RUNNER_TEMP/lix-$LIX_VERSION-x86_64-linux.tar.xz"
-          curl -sSfL --proto '=https' --tlsv1.2 -o "$installer" \
-            https://install.lix.systems/lix/lix-installer-x86_64-linux
-          curl -sSfL --proto '=https' --tlsv1.2 -o "$tarball" \
-            "https://releases.lix.systems/lix/lix-$LIX_VERSION/lix-$LIX_VERSION-x86_64-linux.tar.xz"
-          echo "$INSTALLER_SHA256  $installer" | sha256sum -c -
-          echo "$LIX_SHA256  $tarball" | sha256sum -c -
-          chmod +x "$installer"
-          "$installer" install --no-confirm \
-            --nix-package-url "file://$tarball" \
-            --extra-conf "experimental-features = nix-command flakes" \
-            --extra-conf "fallback = true" \
-            --extra-conf "download-attempts = 10" \
-            --extra-conf "access-tokens = github.com=$GITHUB_TOKEN"
-          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
-      # The first client connection after the install was reset by the
-      # daemon. The step starts the service itself and waits until a client
-      # gets an answer, and shows the unit and its log when none does.
+          fail() {
+            echo "::error::$1. The Lix host comes from lixPackageSets.lix_2_96 in the nixpkgs node of flake.lock. Update it with \`nix flake update nixpkgs\`."
+            exit 1
+          }
+          node=$(jq -r '.nodes.root.inputs.nixpkgs' flake.lock)
+          [ "$(jq -r --arg n "$node" '.nodes[$n].locked.type' flake.lock)" = github ] ||
+            fail "the nixpkgs node of flake.lock is not a github input"
+          nixpkgs=$(jq -r --arg n "$node" '.nodes[$n].locked | "github:\(.owner)/\(.repo)/\(.rev)"' flake.lock)
+          lix=$(nix build --no-link --print-out-paths "$nixpkgs#lixPackageSets.lix_2_96.lix^out") ||
+            fail "$nixpkgs#lixPackageSets.lix_2_96.lix did not build"
+          version=$("$lix/bin/nix" --version)
+          case "$version" in
+            "nix (Lix, like Nix) 2.96."*) ;;
+            *) fail "$lix/bin/nix reports '$version', not Lix 2.96" ;;
+          esac
+          sudo "$(command -v nix-env)" --profile /nix/var/nix/profiles/lix --set "$lix"
+          sudo systemctl stop nix-daemon.socket nix-daemon.service
+          sudo rm -f /nix/var/nix/daemon-socket/socket
+          for unit in nix-daemon.socket nix-daemon.service; do
+            [ -e "$lix/lib/systemd/system/$unit" ] || fail "$lix has no $unit"
+            sudo ln -sfn "/nix/var/nix/profiles/lix/lib/systemd/system/$unit" "/etc/systemd/system/$unit"
+          done
+          sudo systemctl daemon-reload
+          echo /nix/var/nix/profiles/lix/bin >> "$GITHUB_PATH"
+          echo "LIX_OUT=$lix" >> "$GITHUB_ENV"
+      # The step starts the service and waits until a client gets an answer,
+      # and shows the unit and its log when none does.
       - name: Start the Lix daemon
         if: matrix.daemon == 'lix'
         run: |
-          export PATH="/nix/var/nix/profiles/default/bin:$PATH"
-          sudo systemctl daemon-reload
-          sudo systemctl restart nix-daemon.socket nix-daemon.service
+          export PATH="/nix/var/nix/profiles/lix/bin:$PATH"
+          sudo systemctl start nix-daemon.service
           for attempt in $(seq 1 30); do
-            if nix --extra-experimental-features nix-command store ping; then
+            if nix store ping; then
               exit 0
             fi
             echo "attempt $attempt: no answer from the daemon"
             sleep 2
           done
-          systemctl status nix-daemon.socket nix-daemon.service --no-pager || true
-          sudo journalctl -u nix-daemon.service -u nix-daemon.socket --no-pager -n 100 || true
+          systemctl status nix-daemon.service --no-pager || true
+          sudo journalctl -u nix-daemon.service --no-pager -n 100 || true
+          echo "::error::The Lix nix-daemon.service did not answer. The Lix host comes from lixPackageSets.lix_2_96 in the nixpkgs node of flake.lock. Update it with \`nix flake update nixpkgs\`."
           exit 1
+      # The client, the daemon and its service must all be Lix 2.96, and the
+      # daemon must open the store. The daemon reports its version without
+      # the Lix name, so the service is checked to run the Lix binary.
+      - name: Verify the Lix host
+        if: matrix.daemon == 'lix'
+        run: |
+          set -euo pipefail
+          fail() {
+            echo "::error::$1. The Lix host comes from lixPackageSets.lix_2_96 in the nixpkgs node of flake.lock. Update it with \`nix flake update nixpkgs\`."
+            exit 1
+          }
+          client=$(nix --version)
+          case "$client" in
+            "nix (Lix, like Nix) 2.96."*) ;;
+            *) fail "the nix on PATH reports '$client', not Lix 2.96" ;;
+          esac
+          daemon=$(nix store ping --json | jq -r .version) || fail "the daemon gave no version"
+          case "$daemon" in
+            2.96.*) ;;
+            *) fail "the daemon reports version '$daemon', not 2.96" ;;
+          esac
+          exec_start=$(systemctl show --property=ExecStart nix-daemon.service)
+          [ "$(systemctl is-active nix-daemon.service)" = active ] ||
+            fail "nix-daemon.service is not active"
+          case "$exec_start" in
+            *"$LIX_OUT/bin/nix-daemon"*) ;;
+            *) fail "nix-daemon.service does not run $LIX_OUT/bin/nix-daemon" ;;
+          esac
+          nix path-info "$LIX_OUT" || fail "the daemon could not open the store and query $LIX_OUT"
+          echo "client: $client"
+          echo "daemon: $daemon at $LIX_OUT"
       - name: Show the Nix versions
         run: |
           nix --version
