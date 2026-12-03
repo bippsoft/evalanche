@@ -10,8 +10,10 @@ that depend on the class.
   `crash`, and `stack-overflow` without an error line. They sign as the
   class and the sorted declared option paths that the shrunk example
   defines, with `<name>` and `*` placeholders.
-- **Cross-check**: a `differential` signature records the CppNix and Lix
-  classes beside the components of the signature that found it.
+- **Differential**: a `differential` signature (#21, #46) has the grouping
+  of the evaluators, the class of each group, and the components of one
+  evaluator chosen by four rules, which `evalanche.comparison` applies. The
+  cross-check builds the same signature.
 - **Merge relations**: a `property-violated` verdict of `merge` (#18) signs
   with the relation name and one option path in placeholder form, the
   deepest declared option that holds the first differing value path, or
@@ -506,7 +508,10 @@ class Signature:
     option: str | None = None
     position: str | None = None
     paths: tuple[str, ...] | None = None
-    lix_outcome: str | None = None
+    # The evaluator groups of a `differential` signature, as
+    # `cppnix, lix-2.96 | lix-2.95`. `outcome` then holds the class of
+    # each group in the same order, as `eval-error | success`.
+    grouping: str | None = None
     # The refusing type of an `invalid-accepted` verdict.
     type: str | None = None
     # The merge relation of a `property-violated` verdict.
@@ -517,8 +522,20 @@ class Signature:
         if self.relation is not None:
             out.append(("relation", self.relation))
         out.append(("outcome", self.outcome))
-        if self.lix_outcome is not None:
-            out.append(("lixOutcome", self.lix_outcome))
+        if self.grouping is not None:
+            out.append(("grouping", self.grouping))
+            if self.paths is not None:
+                out.append(("paths", "\n".join(self.paths)))
+            elif self.message is None:
+                # Both sides succeed with unequal values (rule 1).
+                out.append(("option", self.option or ""))
+            else:
+                out += [
+                    ("message", self.message),
+                    ("option", self.option or ""),
+                    ("position", self.position or "<none>"),
+                ]
+            return out
         if self.relation is not None:
             out.append(("option", self.option or ""))
         elif self.type is not None:
@@ -549,6 +566,7 @@ class Signature:
             "position": self.position if self.paths is None else None,
             "paths": None if self.paths is None else list(self.paths),
             "type": self.type,
+            "grouping": self.grouping,
         }
 
 
@@ -592,19 +610,6 @@ class Signer:
                 VALID_INPUT, str(outcome), paths=tuple(self.placeholders.defined(config))
             )
         return Signature(VALID_INPUT, str(outcome), *self._message_parts(result))
-
-    def differential(self, found: Signature, lix: Outcome) -> Signature:
-        return Signature(
-            DIFFERENTIAL,
-            found.outcome,
-            found.message,
-            found.option,
-            found.position,
-            found.paths,
-            lix_outcome=str(lix),
-            type=found.type,
-            relation=found.relation,
-        )
 
     def type_text(self, mark: Mark) -> str:
         """The type of a near miss as the report names it, its

@@ -59,7 +59,9 @@ def run_reproducer(text: str, path: Path, evaluator) -> subprocess.CompletedProc
 def block_lines(stdout: str, number: int) -> list[str]:
     lines = stdout.splitlines()
     start = next(
-        i for i, l in enumerate(lines) if re.fullmatch(rf"{number} +\S+ +\S+ +[0-9a-f]{{8}}", l)
+        i
+        for i, l in enumerate(lines)
+        if re.fullmatch(rf"{number} +\S+ +\S+(?: \| \S+)* +[0-9a-f]{{8}}", l)
     )
     end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("   reproducer"))
     return lines[start:end]
@@ -81,7 +83,8 @@ def test_planted_bug_is_found_shrunk_and_reproduced(tmp_path):
         "   option    greeter.banner",
         "   at        head-empty-list.nix:20:55",
         "   cppnix    exit 1",
-        "   lix       exit 1, list index 0 is out of bounds",
+        # The `list-bounds` wording pair folds the Lix message.
+        "   lix       same",
     ]
     definitions = block[block.index("   definitions") + 1 :]
     assert definitions == ["     greeter.enable = true;", "     greeter.hosts = [ ];"]
@@ -121,6 +124,7 @@ def test_planted_bug_json():
         "position": "head-empty-list.nix:20",
         "paths": None,
         "type": None,
+        "grouping": None,
     }
     assert failure["foundBy"] is None
     assert failure["evaluators"]["lix"]["message"] == "list index 0 is out of bounds"
@@ -379,11 +383,12 @@ def test_cross_check_records_a_differential_signature(tmp_path):
     assert "2 failure signatures, 1 found by cross-check\n" in out
     first = block_lines(out, 1)
     second = block_lines(out, 2)
-    differential = second[0].split()[3]
+    differential = second[0].split()[-1]
     assert first[0].split()[1:3] == ["valid-input", "eval-error"]
     assert f"   lix       different outcome, see differential {differential}" in first
-    assert second[0].split()[1:3] == ["differential", "eval-error"]
+    assert second[0].split()[1:-1] == ["differential", "eval-error", "|", "success"]
     assert "   found by valid-input" in second
+    assert "   groups    cppnix | lix" in second
     assert "   cppnix    exit 1, eval-error" in second
     assert "   lix       exit 0, success" in second
     text = reproducers(out)[1]

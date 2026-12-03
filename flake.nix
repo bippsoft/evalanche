@@ -36,6 +36,12 @@
         EVALANCHE_PINNED_NARHASH = nixpkgs.narHash;
       };
 
+      # A third evaluator for the tests of the comparison core (#46). It is
+      # never part of a run.
+      thirdEvaluatorEnv = pkgs: {
+        EVALANCHE_LIX_2_96_BIN = "${pkgs.lixPackageSets.lix_2_96.lix}/bin";
+      };
+
       dependencies = ps: [ ps.hypothesis ];
     in
     {
@@ -61,6 +67,13 @@
 
             build-system = [ python3Packages.setuptools ];
             dependencies = dependencies python3Packages;
+
+            # The divergence list ships as JSON, so a run never evaluates
+            # `divergences.nix`.
+            preBuild = ''
+              ${(evaluators pkgs).cppnix}/bin/nix-instantiate --eval --strict --json \
+                --store dummy:// src/evalanche/divergences.nix > src/evalanche/divergences.json
+            '';
 
             makeWrapperArgs = lib.flatten (
               lib.mapAttrsToList (name: value: [
@@ -104,7 +117,7 @@
                 ps.pytest
               ]))
             ];
-            env = evaluatorEnv pkgs;
+            env = evaluatorEnv pkgs // thirdEvaluatorEnv pkgs;
             shellHook = ''
               export EVALANCHE_SRC="$PWD/src"
             '';
@@ -175,6 +188,36 @@
               }
               ''
                 python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_constraints.py
+                touch $out
+              '';
+
+          # Check the wording table, the divergence list against its
+          # documentation, and the comparison core, and run every
+          # divergence probe under both evaluators and the core under a
+          # third. Probes use `--store dummy://`, so the check runs in the
+          # sandbox.
+          divergences =
+            pkgs.runCommand "evalanche-divergences"
+              {
+                nativeBuildInputs = [
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./docs/divergences.md
+                    ./tests/test_wording.py
+                    ./tests/test_divergences.py
+                  ];
+                };
+                env = evaluatorEnv pkgs // thirdEvaluatorEnv pkgs;
+              }
+              ''
+                export HOME=$TMPDIR/home
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_wording.py $src/tests/test_divergences.py
                 touch $out
               '';
 

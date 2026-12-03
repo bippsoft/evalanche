@@ -4,9 +4,10 @@
 
 For each row that finds something, the script runs seeds 1 to N, 20 by
 default, with `--max-examples 500`, and reads the example at which the first
-signature or the internal error appeared from the progress lines on stderr.
-It prints the worst count over the seeds and the cap it gives, 4 times the
-count kept between 50 and 500, beside the values in the row.
+signature, the internal error or the first known divergence appeared from
+the progress lines on stderr. It prints the worst count over the seeds and
+the cap it gives, 4 times the count kept between 50 and 500, beside the
+values in the row.
 
 For every row it then prints the examples per second at `--jobs` 1, 2 and 4,
 at the row's seed and `--max-examples`. A repeated candidate is served from
@@ -30,7 +31,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from catalogue import FIRST_FIND_LIMIT, MAX_EXAMPLES, ROWS, Clean, Row, cap  # noqa: E402
 
-FIRST = re.compile(r"^fuzz: (?:new signature|internal error) at example (\d+)", re.M)
+FIRST = re.compile(
+    r"^fuzz: (?:new signature|internal error|known divergence \S+) at example (\d+)", re.M
+)
 JOBS = (1, 2, 4)
 
 

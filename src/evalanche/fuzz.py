@@ -21,8 +21,10 @@ runs twice and a replay always fails the same way. The limits follow #16.
 The time budget runs from the end of the baseline. When it expires,
 generation stops, an evaluation it cut short is discarded, and every
 signature reports its smallest example so far. Each shrunk example then runs
-once under Lix, and a different class there records a `differential`
-signature.
+once under Lix, and the cross-check compares the classes with the core in
+`evalanche.comparison`. A different class records a `differential`
+signature, unless one side hit a resource limit or a known divergence
+matches, which is counted instead.
 
 With a hint set, the generator reads the resolved `HintTable`, and an error
 that an `expect` entry matches is `expected-error`. Each entry counts its
@@ -56,7 +58,7 @@ from typing import Any
 from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.database import InMemoryExampleDatabase
 
-from evalanche import coverage, harness, hints, targets
+from evalanche import comparison, coverage, divergences, harness, hints, targets
 from evalanche.budget import DEFAULT_MAX_EXAMPLES
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
@@ -209,10 +211,39 @@ class Failure:
     mark: Mark | None = None
     # The sides of a `merge` failure, an `evalanche.merge.MergeDetail`.
     merge: Any = None
+    # The sides of a `differential` signature, a `Differential`.
+    differential: Any = None
+    # The id of the cross-check signature this failure split off, or the
+    # known divergence its cross-check matched.
+    cross: str | None = None
+    divergence: str | None = None
 
     @property
     def id(self) -> str:
         return self.signature.id
+
+
+@dataclass
+class Differential:
+    """What a `differential` signature adds to `Failure`: every side of the
+    case and what the signature rules chose."""
+
+    sides: tuple[comparison.Side, ...]
+    groups: tuple[tuple[str, ...], ...]
+    choice: comparison.Choice
+
+
+@dataclass(frozen=True)
+class Matched:
+    """The cases that matched one known divergence, and the property that
+    found them."""
+
+    id: str
+    count: int
+    found_by: str
+
+    def to_json(self) -> dict:
+        return {"id": self.id, "count": self.count, "foundBy": self.found_by}
 
 
 @dataclass
@@ -241,6 +272,8 @@ class RunResult:
     # Results per outcome class for each evaluator. CppNix counts the
     # examples and Lix counts the cross-check evaluations.
     outcomes: dict[str, dict[str, int]] = field(default_factory=dict)
+    # Cases that matched a known divergence, in order of first match.
+    divergences: list[Matched] = field(default_factory=list)
 
 
 @dataclass
@@ -349,6 +382,9 @@ class Fuzzer:
         self.expect = hints.ExpectMatcher(
             table.hints.expect if table is not None else (), self.signer, self.placeholders
         )
+        self.comparer = comparison.Comparer(self.signer, divergences.load())
+        # Cases per known divergence id, in order of first match.
+        self.matched: Counter[str] = Counter()
 
         self.cache: dict[str, Evaluated] = {}
         self.candidates: dict[str, Candidate] = {}
@@ -665,19 +701,11 @@ class Fuzzer:
                 mark=mark,
             )
             out.append(failure)
-            if lix is not None and lix.outcome is not cppnix.outcome:
-                differential.append(
-                    Failure(
-                        signature=self.signer.differential(signature, lix.outcome),
-                        found_by=VALID_INPUT,
-                        examples=failure.examples,
-                        config=candidate.config,
-                        cppnix=cppnix,
-                        lix=lix,
-                        shrunk=failure.shrunk,
-                        mark=mark,
-                    )
-                )
+            if lix is not None:
+                cross = self.cross_check(failure, cppnix, lix, candidate.config)
+                if cross is not None:
+                    cross.mark = mark
+                    differential.append(cross)
         # Two shrink keys can give one signature, so the first one stays.
         seen: set[str] = set()
         unique = []
@@ -686,6 +714,42 @@ class Fuzzer:
                 seen.add(failure.id)
                 unique.append(failure)
         return unique
+
+    def cross_check(
+        self, failure: Failure, cppnix: Evaluated, lix: Evaluated, config: Attrs
+    ) -> Failure | None:
+        """The cross-check of one shrunk example, which compares classes
+        alone. A resource class on either side and a matched divergence
+        record nothing. A matched divergence is counted and named on
+        `failure`, and a differential is returned and linked from it."""
+        sides = (
+            comparison.Side(self.cppnix.name, self.cppnix.kin, cppnix.outcome, cppnix.result),
+            comparison.Side(self.lix.name, self.lix.kin, lix.outcome, lix.result),
+        )
+        verdict = self.comparer.verdict(sides, class_only=True)
+        if verdict.matched:
+            self.matched[verdict.divergence.id] += 1
+            failure.divergence = verdict.divergence.id
+            return None
+        if not verdict.differs:
+            return None
+        signature, choice = self.comparer.signature(verdict, config)
+        failure.cross = signature.id
+        return Failure(
+            signature=signature,
+            found_by=self.property,
+            examples=failure.examples,
+            config=failure.config,
+            cppnix=cppnix,
+            lix=lix,
+            shrunk=failure.shrunk,
+            differential=Differential(
+                sides, tuple(tuple(s.name for s in g) for g in verdict.groups), choice
+            ),
+        )
+
+    def matched_divergences(self) -> list[Matched]:
+        return [Matched(i, n, self.property) for i, n in self.matched.items()]
 
     def high_rejection(self) -> list[coverage.Entry]:
         threshold = self.run.rejection_threshold / 100
@@ -785,6 +849,7 @@ class Fuzzer:
                 name: {str(o): counts[o] for o in Outcome if counts[o]}
                 for name, counts in self.outcomes.items()
             },
+            divergences=self.matched_divergences(),
         )
 
     def unchecked(self) -> list[Failure]:
@@ -831,6 +896,7 @@ def combine(runs: list[RunResult]) -> RunResult:
         unused_expect=[e for e in runs[0].unused_expect if all(e in r.unused_expect for r in runs)],
         invalid=invalid,
         outcomes=outcomes,
+        divergences=[m for r in runs for m in r.divergences],
     )
 
 

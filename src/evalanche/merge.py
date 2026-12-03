@@ -1648,19 +1648,16 @@ class MergeFuzzer(Fuzzer):
                     if lix.sides[n].evaluated.outcome is not cpp.sides[n].evaluated.outcome
                 ]
                 if changed:
-                    cross = Failure(
-                        signature=self.signer.differential(
-                            signature, lix.sides[changed[0]].evaluated.outcome
-                        ),
-                        found_by=MERGE,
-                        examples=failure.examples,
-                        config=failure.config,
-                        cppnix=cpp.sides[changed[0]].evaluated,
-                        lix=lix.sides[changed[0]].evaluated,
-                        shrunk=failure.shrunk,
+                    n = changed[0]
+                    cross = self.cross_check(
+                        failure,
+                        cpp.sides[n].evaluated,
+                        lix.sides[n].evaluated,
+                        flatten(candidate.sides[n].modules),
                     )
-                    cross.merge = detail
-                    differential.append(cross)
+                    if cross is not None:
+                        cross.merge = detail
+                        differential.append(cross)
         seen: set[str] = set()
         unique = []
         for failure in out + differential:

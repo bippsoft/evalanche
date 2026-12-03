@@ -178,6 +178,7 @@ def test_loose_checks_json():
         "position": None,
         "paths": None,
         "type": PORT,
+        "grouping": None,
     }
     assert port["nearMiss"] == {"path": "loose.port", "value": "65536"}
     assert port["evaluators"]["cppnix"]["outcome"] == "success"

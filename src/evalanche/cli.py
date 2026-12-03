@@ -21,6 +21,7 @@ from evalanche import (
     __version__,
     budget,
     coverage,
+    differential,
     fuzz,
     harness,
     hints,
@@ -31,7 +32,7 @@ from evalanche import (
     targets,
 )
 from evalanche.evaluators import CPPNIX, EVALUATORS, Evaluator
-from evalanche.signature import MERGE, VALID_INPUT
+from evalanche.signature import DIFFERENTIAL, MERGE, VALID_INPUT
 from evalanche.stores import PrivateStores
 
 EXIT_OK = 0
@@ -40,7 +41,6 @@ EXIT_ERROR = 2
 EXIT_STRICT = 3
 
 PROPERTIES = ("valid-input", "merge", "differential")
-IMPLEMENTED = ("valid-input", "merge")
 
 DEFAULT_FINGERPRINT_DEPTH = 3
 SCHEMA_OUTPUT_LIMIT = 2**30
@@ -377,9 +377,6 @@ def run_fuzz(args: argparse.Namespace) -> int:
 
 def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     properties = list(dict.fromkeys(args.property)) or [VALID_INPUT]
-    for name in properties:
-        if name.split(".", 1)[0] not in IMPLEMENTED:
-            return not_implemented(f"property `{name}`")
     # One loop per property in `--property` order. Every `merge` value
     # joins one loop over the relations they select.
     loops = list(dict.fromkeys(name.split(".", 1)[0] for name in properties))
@@ -470,6 +467,10 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
                 workdir=workdir,
                 table=table,
                 relations=relations,
+            )
+        elif name == DIFFERENTIAL:
+            fuzzer = differential.DifferentialFuzzer(
+                loaded, schema, all_entries, chosen, settings, stores=stores, workdir=workdir, table=table
             )
         else:
             fuzzer = fuzz.Fuzzer(

@@ -8,9 +8,19 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class Evaluator:
+    """One evaluator under test. `family` names the code base, `cppnix` or
+    `lix`, so that two versions of one evaluator share it. The wording table
+    and the divergence list pair the sides of different families (#46)."""
+
     name: str
     env_var: str
     override: Path | None = None
+    family: str | None = None
+
+    @property
+    def kin(self) -> str:
+        """The family, or the name for an evaluator without one."""
+        return self.family or self.name
 
     def bin_dir(self) -> Path:
         if self.override is not None:
@@ -33,8 +43,8 @@ class Evaluator:
         return result.stdout.splitlines()[0].strip()
 
 
-CPPNIX = Evaluator("cppnix", "EVALANCHE_CPPNIX_BIN")
-LIX = Evaluator("lix", "EVALANCHE_LIX_BIN")
+CPPNIX = Evaluator("cppnix", "EVALANCHE_CPPNIX_BIN", family="cppnix")
+LIX = Evaluator("lix", "EVALANCHE_LIX_BIN", family="lix")
 EVALUATORS = (CPPNIX, LIX)
 
 

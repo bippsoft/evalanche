@@ -93,14 +93,6 @@ def test_shared_flags_are_accepted():
     assert report["options"] == [{"name": "max-call-depth", "value": "5000"}]
 
 
-@pytest.mark.parametrize("name", ["differential"])
-def test_unbuilt_properties_are_not_implemented(name):
-    result = evalanche("fuzz", "--property", name, "modules/port.nix")
-    assert result.returncode == 2
-    assert f"evalanche: not implemented: property `{name}`" in result.stderr
-    assert "baseline" not in result.stderr
-
-
 def test_heap_needs_a_size():
     result = evalanche("fuzz", "--heap", "lots", "modules/port.nix")
     assert result.returncode == 2

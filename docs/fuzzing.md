@@ -4,10 +4,11 @@
 The property holds when every generated configuration that passes its option
 types evaluates without a bug-candidate outcome. `--property merge` runs the
 `merge` property with the same loop, which [docs/merge.md](merge.md)
-describes. The decisions come from #9
+describes, and `--property differential` runs the `differential` property,
+which [docs/differential.md](differential.md) describes. The decisions come from #9
 for the loop, #14 for signatures and the report, #16 for outcome classes and
 limits, #39 for `--option`, #20 for the seed and #30 for the run budget and
-the job count. The code is split across six modules.
+the job count. The code is split across these modules.
 
 - **`src/evalanche/fuzz.py`**: the loop, the derived limits and the rejection
   counts.
@@ -19,6 +20,9 @@ the job count. The code is split across six modules.
   with its own strategy, evaluation of two sides and signatures.
 - **`src/evalanche/budget.py`**: the run budget, the memory readers and the
   default job count.
+- **`src/evalanche/differential.py`** and **`src/evalanche/comparison.py`**:
+  the `differential` property and the comparison core that the cross-check
+  shares.
 
 ## Run
 
@@ -85,10 +89,14 @@ they depend on the hardware.
 | `permute-reads-definitions` | 11 | 18 | 27 |
 | `split-merge-order` | 11 | 19 | 29 |
 | `merge/permute`, clean | 11 | 19 | 27 |
+| `differential`, clean | 12 | 19 | 29 |
+| `wording` | 22 | 38 | 62 |
 
 A `stack-overflow` or `output-limit` example runs until the evaluator stops
 it, so those rows gain little from more jobs. A `merge` case costs two
-evaluations, so the merge rows run at about half the `valid-input` rate.
+evaluations, so the merge rows run at about half the `valid-input` rate. A
+`differential` case costs one evaluation per evaluator, with the success
+walker and `--json`, so it runs at about the merge rate.
 
 ## Private stores
 
@@ -296,10 +304,13 @@ components, each written `name=value` and joined by NUL bytes. The scheme is
 `2` since the lib root rule of #40, which moved positions for targets with a
 copy of `lib` under the root.
 
-When Lix gives a different class for a shrunk example, the run records a
-`differential` signature with `foundBy` set to `valid-input`. Its components
-are the `valid-input` components plus `lixOutcome`. This is a stand-in until
-#21 settles the differential property.
+When Lix gives a different class for a shrunk example, the cross-check
+records a `differential` signature with `foundBy` set to `valid-input`. It
+compares classes alone through the core of the `differential` property, so
+the signature has the class of each group, the grouping `cppnix | lix` and
+the CppNix components, as [docs/differential.md](differential.md) describes.
+A resource class on either side records nothing, and a case that a known
+divergence matches is counted under `known divergences` instead.
 
 ## Report
 
@@ -316,7 +327,14 @@ generation, such as `--max-examples 50`, `budget.timeBudget 2m` or
 or `root unknown`. The JSON report has the same in `lib.root`, absolute or
 `null`, and `lib.rootSource`, which is `detected`, `declared` or `null`. The coverage list follows,
 then one block per signature in order of first appearance, with cross-check
-signatures last.
+signatures last. The `lix` line of a block reads `same` when Lix gives the
+same class and a message that agrees under the wording table of
+[docs/differential.md](differential.md), shows the Lix message when only
+the wording differs, and names the differential signature or the known
+divergence when the class differs. The count line ends with `, N cases matched known
+divergences` when a case matched one, and a `known divergences` section
+after the blocks gives each id with its case count and the property that
+found it. The JSON report has the same in `divergences`.
 
 With no corpus yet (#20), each block prints its reproducer text in place of
 the `repro` path, indented by five spaces. The text can be pasted into a file
@@ -328,7 +346,8 @@ and adds `options`, `limits`, `run.seed`, `run.outcomes`, `run.budget`,
 `run.outcomes` maps each evaluator to the number of results of each outcome
 class, for example `{"cppnix": {"success": 187, "expected-error": 13},
 "lix": {}}`. CppNix counts every example of the run, and Lix counts the
-cross-check evaluations of the shrunk examples. Classes with no result are
+cross-check evaluations of the shrunk examples. Under `differential` every
+evaluator counts every example. Classes with no result are
 left out. Progress on stderr names the example at which each signature first
 appeared.
 
@@ -392,6 +411,13 @@ header, `--option`, the same seed giving the same signatures, a clean run
 under `--time-budget`, a failing assertion in the baseline, and a baseline
 warning that `--option abort-on-warn true` turns into an error.
 
+`checks.<system>.divergences` runs `tests/test_wording.py` and
+`tests/test_divergences.py`. They check each wording pair with its measured
+messages, the ids of `divergences.nix` against the sections of
+`docs/divergences.md`, the matcher and the grouping, and they run every
+divergence probe under both pinned evaluators with `--store dummy://`. One
+test adds Lix 2.96.0 from `lixPackageSets.lix_2_96` as a third evaluator.
+
 `checks.<system>.invalid` runs `tests/test_invalid.py` with a private store
 in the same way. `tests/fixtures/invalid/loose.nix` has a hand-written
 `port` type whose check lets 65536 through and a string type whose check
@@ -438,7 +464,10 @@ The `valid-input` rows are `head-empty-list`, `int-overflow`,
 `unused-expect` and `python-pair`. The merge rows are
 `permute-reads-definitions`, `drop-losers-keep-losers`, `unwrap-if-leak-if`,
 `split-merge-order`, `push-down-prio`, and `merge/<relation>` for each of the
-five relations, and `docs/merge.md` lists them with their lib patches.
+five relations, and `docs/merge.md` lists them with their lib patches. The
+differential rows are `listed-divergence`, `unlisted-divergence`, `wording`
+and `differential`, and `docs/differential.md` lists them. A matched row
+exits 0 with no signature and lists the known divergences it must report.
 
 Each row that finds something stores `first_find`, the worst first-find
 count over seeds 1 to 20, and `max_examples`, 4 times that count kept

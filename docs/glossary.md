@@ -12,6 +12,7 @@ selection arrive in M2.
 [c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
 [c18]: https://github.com/bippsoft/evalanche/issues/18#issuecomment-7246808096
 [c19]: https://github.com/bippsoft/evalanche/issues/19#issuecomment-7246832744
+[c21]: https://github.com/bippsoft/evalanche/issues/21#issuecomment-7247335544
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c24]: https://github.com/bippsoft/evalanche/issues/24#issuecomment-7248290778
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
@@ -21,12 +22,22 @@ selection arrive in M2.
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 [i42]: https://github.com/bippsoft/evalanche/issues/42
+[i46]: https://github.com/bippsoft/evalanche/issues/46
 
 ## Adding field
 
 A hint field that adjusts the derived strategy for a node, which is `edges`,
 `keys`, `size` or `define = "always"`. Adding fields combine with a replacing
 field under fixed rules. Settled in [#19][c19].
+
+## Agreement
+
+Two evaluators agree on a case when their outcome classes are equal and their
+agreement keys are equal. On `success` the key is the JSON success value, on a
+class with a message it is the wording key of the normalised message, and
+`stack-overflow` and the classes without a message compare by class alone.
+Equal keys make agreement an equivalence relation. Settled in [#21][c21],
+with the keys and the `stack-overflow` rule from [#46][i46].
 
 ## Base side
 
@@ -125,7 +136,9 @@ a target that loads but has a coverage entry stops with exit `3`, as revised in
 
 The single Lix run of each shrunk reproducer. When Lix gives a different
 outcome class, the run records a `differential` signature that carries
-`foundBy` with the property that found it. Settled in [#14][c14].
+`foundBy` with the property that found it. Settled in [#14][c14]. It compares
+classes alone, applies the resource rule and the divergence list, and builds
+the same signature as the `differential` property, from [#21][c21].
 
 ## Default job count
 
@@ -139,6 +152,22 @@ The fuzzing timeout and heap cap computed from the baseline evaluation. The
 timeout is the larger of 10 s and 10 times the slower baseline time, and the
 heap cap is the larger of `256M` and twice the larger baseline peak RSS.
 `--eval-timeout` and `--heap` replace them. Settled in [#16][c16].
+
+## Differential case
+
+One draw of generated modules evaluated once under each evaluator of the run.
+Settled in [#21][c21].
+
+## Differential signature
+
+The property `differential`, the class of each evaluator group, the evaluator
+grouping and one evaluator's components, chosen by four rules. Settled in
+[#21][c21], with the grouping from [#46][i46].
+
+## Divergence probe
+
+The Nix expression of a known divergence that the `divergences` flake check
+runs under both pinned evaluators. Settled in [#21][c21].
 
 ## Edge value
 
@@ -154,6 +183,19 @@ with a non-empty `raw_msg`, or else the last one whose `msg` starts with
 stack overflow as the plain stderr line
 `error: stack overflow (possible infinite recursion)`, which counts as a
 `msg` with no `raw_msg`, as measured in #28.
+
+## Evaluator family
+
+The code base an evaluator comes from, `cppnix` or `lix`, so that two versions
+of one evaluator share it. A known divergence names its sides by family.
+Settled in [#46][i46].
+
+## Evaluator grouping
+
+The equivalence classes of agreement among the evaluators of a case, after the
+resource rule. It is written with the names sorted within a group and the
+groups sorted by their first name, as `cppnix, lix-2.96 | lix-2.95`. Settled in
+[#46][i46].
 
 ## Expect entry
 
@@ -296,6 +338,12 @@ settled in [#24][c24].
 The `limitedBy` value that names what set the job count, which is `flag`,
 `cpu`, `memory`, `heap-none` or `memory-unknown`. Settled in [#30][c30].
 
+## Known divergence
+
+An entry in `src/evalanche/divergences.nix`, documented in
+`docs/divergences.md`, for behaviour that differs between the pinned
+evaluators. Settled in [#21][c21].
+
 ## Lib patch
 
 An exact old line and new line applied to a copy of the pinned
@@ -332,6 +380,12 @@ priority at its position. `drop-losers` deletes it. Built in [#42][i42].
 
 The smallest `mkOverride` priority among the generated definitions at a
 position. Validity is enforced at this priority. Settled in [#18][c18].
+
+## Matched divergence
+
+A case whose evaluator groups match a known divergence, every evaluator on the
+side of its family. It is counted in the report and never becomes a
+signature. Settled in [#21][c21].
 
 ## Merge relation
 
@@ -440,6 +494,11 @@ where metadata cannot tell two types apart. Settled in [#23][c23].
 A module that evalanche adds with `extendModules` to read values such as
 `lib.version` from a configuration. Settled in [#15][c15b].
 
+## Probe-only entry
+
+A known divergence without `match`, which documents and checks a difference
+but never matches a case. Settled in [#21][c21].
+
 ## Property verdict
 
 A result that a property computes over one or more evaluations, which is
@@ -482,6 +541,13 @@ The standalone Nix file for one signature, runnable with
 `nix-instantiate --eval --strict FILE`. Settled in [#14][c14]. Its `run` line
 is the isolated command, and a following `plain` line, labelled as reading the
 host Nix configuration, gives the plain command, as revised in [#39][c39].
+
+## Resource rule
+
+A `timeout`, `out-of-memory` or `output-limit` on one evaluator is recorded
+under that class's own signature and is never a differential, since these
+classes measure cost. The evaluator is left out of the grouping. Settled in
+[#21][c21], with the grouping from [#46][i46].
 
 ## Row
 
@@ -548,7 +614,8 @@ A `derivation` call that passes `package` checks and is never built. It varies
 ## Success value
 
 The configuration of a successful evaluation walked by `success.nix` and
-printed with `--json`, which `merge` compares between sides. `_module` is
+printed with `--json`, which `merge` compares between sides and
+`differential` between evaluators. `_module` is
 dropped, a function becomes `{ "__function": true }`, a derivation prints as
 its `outPath` and a path as its text. Settled in [#18][c18], with the path
 rule from [#42][i42].
@@ -645,3 +712,13 @@ checked against `flake.lock`. Settled in [#23][c23].
 
 The first generated definition of a position, active and at the lowest
 generated priority, which holds the drawn value. Built in [#42][i42].
+
+## Wording key
+
+The pair id of a normalised message that fullmatches either side of a wording
+pair, or the normalised message itself. Settled in [#46][i46].
+
+## Wording pair
+
+An entry in `src/evalanche/wording.py` that pairs a CppNix and a Lix
+normalised message with the same meaning. Settled in [#21][c21].

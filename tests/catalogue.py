@@ -11,6 +11,8 @@ runs with, its seed and `--max-examples`, and the result the run must give.
 - **Clean rows** exit 0 with no signature, the listed coverage entries, and
   the listed classes in `run.outcomes`.
 - **Stopping rows** exit 2 with the listed text on stderr.
+- **Matched rows** exit 0 with no signature and the listed known
+  divergences in the JSON `divergences` array.
 
 A merge row that needs a lib regression carries a lib patch, an exact old
 line and new line. The row copies `merge/` into its working directory,
@@ -33,6 +35,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -84,7 +87,7 @@ class Expected:
 
     `position` is `file:line` relative to the target root, or None when no
     frame lies in the target. `paths` replaces the message, option and
-    position for a class without a message. `lix_outcome` is set for a
+    position for a class without a message. `grouping` is set for a
     `differential` signature, and `type` names the refusing type of an
     `invalid-accepted` verdict. `definitions` are the shrunk definitions as
     the human report prints them. `reproducer` maps each evaluator to the
@@ -102,7 +105,7 @@ class Expected:
     position: str | None = None
     paths: tuple[str, ...] | None = None
     found_by: str | None = None
-    lix_outcome: str | None = None
+    grouping: str | None = None
     type: str | None = None
     expected: str | None = None
     relation: str | None = None
@@ -115,7 +118,7 @@ class Expected:
             self.option,
             self.position,
             self.paths,
-            lix_outcome=self.lix_outcome,
+            grouping=self.grouping,
             type=self.type,
             relation=self.relation,
         )
@@ -176,8 +179,6 @@ class Planted:
             assert failure["id"] == expected.signature().id
             assert failure["relation"] == expected.relation
             assert failure["foundBy"] == expected.found_by
-            if expected.lix_outcome is not None:
-                assert failure["evaluators"]["lix"]["outcome"] == expected.lix_outcome
             assert failure["shrunk"]
             assert definitions(failure["definitions"]) == expected.definitions
             text = failure["reproducer"]["text"]
@@ -203,6 +204,25 @@ class Clean:
         assert report["exit"] == 0
         assert report["failures"] == []
         self.records.check(report)
+
+
+@dataclass(frozen=True)
+class Matched:
+    """Exit 0 with no signature, and each id in `divergences` counted at
+    least once with its `foundBy`."""
+
+    divergences: tuple[tuple[str, str], ...]
+    records: Records = Records()
+
+    def check(self, row: Row, run: Run, tmp_path: Path) -> None:
+        assert run.code == 0, run.stderr
+        report = run.report()
+        assert report["exit"] == 0
+        assert report["failures"] == []
+        self.records.check(report)
+        got = tuple((d["id"], d["foundBy"]) for d in report["divergences"])
+        assert got == self.divergences
+        assert all(d["count"] >= 1 for d in report["divergences"])
 
 
 @dataclass(frozen=True)
@@ -232,7 +252,7 @@ class Row:
 
     case: str
     target: tuple[str, ...]
-    expect: Planted | Clean | Stops
+    expect: Planted | Clean | Stops | Matched
     seed: int = 1
     max_examples: int = CLEAN_EXAMPLES
     first_find: int | None = None
@@ -305,6 +325,7 @@ def signature_json(expected: Expected) -> dict:
         "position": expected.position if expected.paths is None else None,
         "paths": None if expected.paths is None else list(expected.paths),
         "type": expected.type,
+        "grouping": expected.grouping,
     }
 
 
@@ -346,13 +367,16 @@ def check_layout(stdout: str, layout: tuple[tuple[str, ...], ...]) -> None:
     starts = [
         i
         for i, line in enumerate(lines)
-        if len(line.split()) == 4 and line.split()[0].isdigit() and not line.startswith(" ")
+        if re.fullmatch(r"\d+ +\S+ +\S+(?: \| \S+)* +[0-9a-f]{8}", line)
     ]
     assert len(starts) == len(layout)
     for start, want in zip(starts, layout, strict=True):
+        # The class line is the number, the property, the outcome, which
+        # holds ` | ` for a differential, and the id.
         header = lines[start].split()
+        shown = f"{header[1]}  {' '.join(header[2:-1])}"
         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith("   lix "))
-        assert tuple(["  ".join(header[1:3]), *lines[start + 1 : end + 1]]) == want
+        assert tuple([shown, *lines[start + 1 : end + 1]]) == want
 
 
 # The rows.
@@ -400,14 +424,14 @@ SERVICE_RUNNER_FILE = (
 # names in the `lix` line.
 DIFFERS_CROSS_CHECK = Expected(
     "differential",
-    "eval-error",
+    "eval-error | success",
     ("differs.enable = true;",),
     {"cppnix": 1, "lix": 0},
     message="planted failure outside Lix",
     option="differs.result",
     position="differs.nix:16",
     found_by="valid-input",
-    lix_outcome="success",
+    grouping="cppnix | lix",
 )
 
 VALID_INPUT_ROWS = (
@@ -430,7 +454,7 @@ VALID_INPUT_ROWS = (
                     "   option    greeter.banner",
                     "   at        head-empty-list.nix:20:55",
                     "   cppnix    exit 1",
-                    "   lix       exit 1, list index 0 is out of bounds",
+                    "   lix       same",
                 ),
             ),
         ),
@@ -620,8 +644,9 @@ VALID_INPUT_ROWS = (
                     + DIFFERS_CROSS_CHECK.signature().id,
                 ),
                 (
-                    "differential  eval-error",
+                    "differential  eval-error | success",
                     "   found by valid-input",
+                    "   groups    cppnix | lix",
                     "   planted failure outside Lix",
                     "   option    differs.result",
                     "   at        differs.nix:16:7",
@@ -938,4 +963,116 @@ MERGE_ROWS = (
     for relation in ("drop-losers", "permute", "split-merge", "unwrap-if", "push-down")
 )
 
-ROWS: tuple[Row, ...] = VALID_INPUT_ROWS + CLEAN_ROWS + HINT_ROWS + MERGE_ROWS
+# The differential rows from #29 and #46, each with `--property differential`.
+DIFFERENTIAL_ARGS = ("--property", "differential")
+
+
+def under_differential(message, option, position, definitions) -> Expected:
+    """An ordinary `eval-error` signature that both evaluators agree on,
+    filed under `differential`."""
+    return Expected(
+        "differential",
+        "eval-error",
+        definitions,
+        BOTH_1,
+        message=message,
+        option=option,
+        position=position,
+        expected="eval-error on CppNix 2.36.0 and Lix 2.95.4",
+    )
+
+
+UNLISTED = Expected(
+    "differential",
+    "success | success",
+    ("same.enable = true;",),
+    BOTH_0,
+    option="same.result",
+    grouping="cppnix | lix",
+    expected="success on CppNix 2.36.0, success on Lix 2.95.4",
+)
+
+DIFFERENTIAL_ROWS = (
+    Row(
+        "listed-divergence",
+        ("planted/listed-divergence.nix",),
+        Matched(
+            (("fromjson-int-range", "differential"),),
+            Records(outcomes=frozenset({"success", "eval-error"})),
+        ),
+        args=DIFFERENTIAL_ARGS,
+        first_find=12,
+        max_examples=50,
+    ),
+    Row(
+        "unlisted-divergence",
+        ("planted/unlisted-divergence.nix",),
+        Planted(
+            (UNLISTED,),
+            layout=(
+                (
+                    "differential  success | success",
+                    "   groups    cppnix | lix",
+                    "   same.result differs between groups",
+                    "   option    same.result",
+                    "   cppnix    exit 0, success, false",
+                    "   lix       exit 0, success, true",
+                ),
+            ),
+        ),
+        args=DIFFERENTIAL_ARGS,
+        first_find=12,
+        max_examples=50,
+    ),
+    Row(
+        "wording",
+        ("clean/wording.nix",),
+        # Both failures agree under the `assert` and `list-bounds` pairs,
+        # so each is filed under `differential` with its ordinary
+        # signature, and no differential signature appears.
+        Planted(
+            (
+                under_differential(
+                    "assertion <name> failed", "wording.checked", None, ("wording.strict = true;",)
+                ),
+                under_differential(
+                    "'builtins.head' called on an empty list",
+                    "wording.first",
+                    "wording.nix:28",
+                    ("wording.hosts = [ ];",),
+                ),
+            ),
+            layout=(
+                (
+                    "differential  eval-error",
+                    "   assertion <name> failed",
+                    "   option    wording.checked",
+                    "   at        <none>",
+                    "   cppnix    exit 1",
+                    "   lix       same",
+                ),
+                (
+                    "differential  eval-error",
+                    "   'builtins.head' called on an empty list",
+                    "   option    wording.first",
+                    "   at        wording.nix:28:13",
+                    "   cppnix    exit 1",
+                    "   lix       same",
+                ),
+            ),
+        ),
+        args=DIFFERENTIAL_ARGS,
+        first_find=6,
+        max_examples=50,
+    ),
+    Row(
+        "differential",
+        ("clean/valid-input.nix",),
+        Clean(Records(outcomes=frozenset({"success"}))),
+        args=DIFFERENTIAL_ARGS,
+    ),
+)
+
+ROWS: tuple[Row, ...] = (
+    VALID_INPUT_ROWS + CLEAN_ROWS + HINT_ROWS + MERGE_ROWS + DIFFERENTIAL_ROWS
+)

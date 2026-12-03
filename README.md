@@ -9,8 +9,12 @@ prints their option schema and fuzzes a target with the `valid-input`
 property, which reports every generated configuration that passes its types
 and still fails to evaluate, and with the `merge` property, which reports
 definitions whose outcome changes when they are spread over modules or
-wrapped differently ([docs/merge.md](docs/merge.md)). The `differential`
-property and `replay` are not implemented yet and exit with code `2`.
+wrapped differently ([docs/merge.md](docs/merge.md)), and with the
+`differential` property, which evaluates every case under each evaluator
+and reports where they disagree ([docs/differential.md](docs/differential.md)).
+Known divergences between the evaluators are listed in
+[docs/divergences.md](docs/divergences.md). `replay` is not implemented yet
+and exits with code `2`.
 
 The terms used across the project are defined in the [glossary](docs/glossary.md).
 The JSON that describes a target's options is documented in [docs/schema.md](docs/schema.md).
@@ -119,6 +123,11 @@ the reproducers of the near misses it accepts.
 checks every load error, fuzzes with and without hints, and runs the
 reproducers that carry hint values under both evaluators.
 
+`tests/test_wording.py` and `tests/test_divergences.py` check the wording
+table, the known divergence list against `docs/divergences.md` and the
+comparison core, and run every divergence probe under both evaluators and
+the core under Lix 2.96.0 as a third.
+
 `src/evalanche/constraints.py` holds the built-in table of constrained types
 such as `ints.between` and `passwdEntry`, verified at the pinned nixpkgs rev.
 `tests/test_constraints.py` exports `tests/constraints/fixture.nix` under both
@@ -133,7 +142,8 @@ host `store =` setting and `NIX_REMOTE` reach every evaluation as `--store`.
 `CONTRIBUTING.md` describes how CI runs it.
 
 The evaluator `bin` directories are passed in `EVALANCHE_CPPNIX_BIN` and
-`EVALANCHE_LIX_BIN`.
+`EVALANCHE_LIX_BIN`. The development shell and the `divergences` check also
+set `EVALANCHE_LIX_2_96_BIN` for the third-evaluator test.
 
 ## Systems
 

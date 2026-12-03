@@ -17,4 +17,4 @@ evalanche = "evalanche.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-evalanche = ["*.nix"]
+evalanche = ["*.nix", "*.json"]

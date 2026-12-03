@@ -8,6 +8,12 @@ A `merge` block (#18) heads with `merge.<relation>`, shows one `observed`
 line per side and lists each side's generated modules. Its JSON entry
 carries `relation`, `observed` with a `side` per entry, and `sides` with
 the definitions of each side.
+
+A `differential` block (#21, #46) heads with the class of each group,
+shows the grouping and one line per evaluator, and names evaluators only
+through the sides it holds. Matched known divergences are counted in a
+`known divergences` section after the signatures, on the count line, and in
+the JSON `divergences` array.
 """
 
 from __future__ import annotations
@@ -19,13 +25,12 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from evalanche import __version__, coverage, harness, hints, reproducer, targets
+from evalanche import __version__, coverage, harness, hints, reproducer, success, targets, wording
 from evalanche.budget import Jobs, RunBudget
 from evalanche.evaluators import pinned_source
 from evalanche.fuzz import Evaluated, Failure, RunResult
 from evalanche.outcome import Outcome
 from evalanche.signature import (
-    DIFFERENTIAL,
     INVALID_MESSAGE,
     PROPERTY_VIOLATED,
     SCHEME,
@@ -109,14 +114,19 @@ class Context:
         return lib_root
 
     def evaluator(self, name: str) -> str:
-        return f"{DISPLAY[name]} {self.versions[name]}"
+        version = self.versions.get(name)
+        shown = DISPLAY.get(name, name)
+        return shown if version is None else f"{shown} {version}"
 
     def stopped(self) -> str:
         return self.budget.stopped(self.run.stopped)
 
 
 def status(evaluated: Evaluated) -> str:
-    result = evaluated.result
+    return status_of(evaluated.result)
+
+
+def status_of(result: harness.RawResult) -> str:
     if result.timed_out:
         return f"timed out after {result.elapsed:.0f} s"
     if result.output_limited:
@@ -137,7 +147,26 @@ def violated(failure: Failure) -> bool:
     return failure.merge is not None and failure.signature.outcome == PROPERTY_VIOLATED
 
 
+def differential_expected(context: Context, failure: Failure) -> str:
+    """The class of each group with its evaluators."""
+    detail = failure.differential
+    by_name = {s.name: s for s in detail.sides}
+    parts = []
+    for group in detail.groups:
+        names = " and ".join(context.evaluator(n) for n in group)
+        parts.append(f"{outcome_text(context, by_name[group[0]].outcome)} on {names}")
+    return ", ".join(parts)
+
+
+def same_wording(context: Context, a: Evaluated, b: Evaluated) -> bool:
+    """Whether two results with one class agree under the wording table."""
+    signer = context.signer
+    return wording.same(signer.message(a.result) or "", signer.message(b.result) or "")
+
+
 def expected(context: Context, failure: Failure) -> str:
+    if failure.differential is not None:
+        return differential_expected(context, failure)
     if failure.mark is not None:
         return accepted(context, failure)
     if violated(failure):
@@ -149,8 +178,7 @@ def expected(context: Context, failure: Failure) -> str:
         return f"{cpp}, Lix not run"
     if lix.outcome is not failure.cppnix.outcome:
         return f"{cpp}, {outcome_text(context, lix.outcome)} on {context.evaluator('lix')}"
-    signer = context.signer
-    if signer.message(lix.result) == signer.message(failure.cppnix.result):
+    if same_wording(context, lix, failure.cppnix):
         return f"{cpp_outcome} on {context.evaluator('cppnix')} and {context.evaluator('lix')}"
     return f"{cpp}, and on {context.evaluator('lix')} as `{raw_message(lix)}`"
 
@@ -199,7 +227,7 @@ def lix_agrees(context: Context, failure: Failure) -> bool:
 def property_label(failure: Failure) -> str:
     """`merge.<relation>` for a merge verdict, else the property."""
     s = failure.signature
-    if s.relation is not None and s.property != DIFFERENTIAL:
+    if s.relation is not None:
         return f"{s.property}.{s.relation}"
     return s.property
 
@@ -219,6 +247,14 @@ def accepted_throw(failure: Failure) -> str:
 
 def summary(failure: Failure) -> str:
     signature = failure.signature
+    if signature.grouping is not None:
+        if signature.paths is not None:
+            text = ", ".join(signature.paths) or "no options defined"
+        elif signature.message is None:
+            text = f"values differ at {signature.option or 'no option'}"
+        else:
+            text = signature.message
+        return f"{failure.id} {signature.outcome} for {signature.grouping}: {text}"
     if signature.relation is not None:
         text = f"{signature.relation} at {signature.option or 'no option'}"
     elif signature.type is not None:
@@ -227,8 +263,6 @@ def summary(failure: Failure) -> str:
         text = ", ".join(signature.paths) or "no options defined"
     else:
         text = signature.message or "no message"
-    if signature.property == DIFFERENTIAL:
-        return f"{failure.id} {signature.outcome} on CppNix, {signature.lix_outcome} on Lix: {text}"
     return f"{failure.id} {signature.outcome}: {text}"
 
 
@@ -335,16 +369,6 @@ def observed_text(side) -> str:
     return f"{side.cppnix.outcome}, {first}"
 
 
-def differential_ids(failures: Sequence[Failure]) -> dict[tuple, str]:
-    """The differential id for each signature that a cross-check split."""
-    out = {}
-    for failure in failures:
-        if failure.signature.property == DIFFERENTIAL:
-            s = failure.signature
-            out[(s.outcome, s.message, s.option, s.position, s.paths, s.relation)] = failure.id
-    return out
-
-
 def human(context: Context) -> str:
     loaded = context.loaded
     run = context.run
@@ -398,13 +422,22 @@ def human(context: Context) -> str:
     count = f"{len(failures)} failure {noun}"
     if crosses:
         count += f", {crosses} found by cross-check"
+    matched = sum(m.count for m in run.divergences)
+    if matched:
+        noun = "case" if matched == 1 else "cases"
+        count += f", {matched} {noun} matched known divergences"
     lines += [count, ""]
-    split = differential_ids(failures)
     ordered = [f for f in failures if f.found_by is None] + [
         f for f in failures if f.found_by is not None
     ]
     for number, failure in enumerate(ordered, 1):
-        lines += block(context, number, failure, split)
+        lines += block(context, number, failure)
+        lines.append("")
+    if run.divergences:
+        lines.append("known divergences")
+        for m in run.divergences:
+            noun = "case" if m.count == 1 else "cases"
+            lines.append(f"  {m.id}  {m.count} {noun}, found by {m.found_by}")
         lines.append("")
     if failures:
         lines.append("run a reproducer with the command on its `run` line")
@@ -421,15 +454,17 @@ def invalid_line(run: RunResult) -> str:
     )
 
 
-def block(context: Context, number: int, failure: Failure, split: dict) -> list[str]:
+def block(context: Context, number: int, failure: Failure) -> list[str]:
     signature = failure.signature
     signer = context.signer
     cpp = failure.cppnix
     lines = [f"{number:<2} {property_label(failure)}  {signature.outcome}  {failure.id}"]
     if failure.found_by is not None:
         lines.append(f"{BLOCK}found by {failure.found_by}")
+    if failure.differential is not None:
+        return lines + differential_block(context, failure)
     if violated(failure):
-        return lines + merge_block(context, failure, split)
+        return lines + merge_block(context, failure)
     if signature.message is not None:
         lines.append(f"{BLOCK}{signature.message}")
     if signature.option is not None:
@@ -442,13 +477,14 @@ def block(context: Context, number: int, failure: Failure, split: dict) -> list[
     else:
         position = signer.position(cpp.result)
         lines.append(f"{BLOCK}at        {position.long() if position else '<none>'}")
-    lix = failure.lix
-    if failure.found_by is not None:
-        lines.append(f"{BLOCK}cppnix    {status(cpp)}, {cpp.outcome}")
-        lines.append(f"{BLOCK}lix       {status(lix)}, {lix.outcome}")
-    else:
-        lines.append(f"{BLOCK}cppnix    {status(cpp)}")
-        lines.append(f"{BLOCK}lix       {lix_line(context, failure, split)}")
+    lines.append(f"{BLOCK}cppnix    {status(cpp)}")
+    lines.append(f"{BLOCK}lix       {lix_line(context, failure)}")
+    return lines + tail(context, failure)
+
+
+def tail(context: Context, failure: Failure) -> list[str]:
+    """The examples, definitions and reproducer lines that end a block."""
+    lines = []
     examples = str(failure.examples)
     if not failure.shrunk:
         examples += ", not fully shrunk"
@@ -462,7 +498,48 @@ def block(context: Context, number: int, failure: Failure, split: dict) -> list[
     return lines
 
 
-def merge_block(context: Context, failure: Failure, split: dict) -> list[str]:
+def differential_block(context: Context, failure: Failure) -> list[str]:
+    """The lines of a `differential` block after the class line: the
+    grouping, the chosen components, and one line per evaluator."""
+    signature = failure.signature
+    detail = failure.differential
+    choice = detail.choice
+    lines = [f"{BLOCK}groups    {signature.grouping}"]
+    if signature.paths is not None:
+        lines.append(f"{BLOCK}paths     {', '.join(signature.paths) or 'none'}")
+    elif signature.message is None:
+        shown = signature.option or "the configuration"
+        lines.append(f"{BLOCK}{shown} differs between groups")
+        lines.append(f"{BLOCK}option    {signature.option or '<none>'}")
+        if choice.others:
+            lines.append(f"{BLOCK}also      {', '.join(choice.others)}")
+    else:
+        lines.append(f"{BLOCK}{signature.message}")
+        if signature.option is not None:
+            lines.append(f"{BLOCK}option    {signature.option}")
+        position = context.signer.position(choice.side.result) if choice.side else None
+        lines.append(f"{BLOCK}at        {position.long() if position else '<none>'}")
+    values = signature.message is None and signature.paths is None
+    width = max(9, *(len(s.name) + 1 for s in detail.sides))
+    for side in sorted(detail.sides, key=lambda s: s.name):
+        lines.append(f"{BLOCK}{side.name:<{width}} {side_text(side, choice, values)}")
+    return lines + tail(context, failure)
+
+
+def side_text(side, choice, values: bool) -> str:
+    """One evaluator's line: its status and class, then its value at the
+    signature option when both groups succeed, or its message when it is
+    not the side the signature shows."""
+    text = f"{status_of(side.result)}, {side.outcome}"
+    if values and side.has_value:
+        return f"{text}, {json.dumps(success.at(side.value, choice.path), ensure_ascii=False)}"
+    if side.result.error is not None and choice.side is not side:
+        message = harness.strip_ansi(side.result.error.raw_msg or side.result.error.msg).strip()
+        return f"{text}, {message.splitlines()[0] if message else 'no message'}"
+    return text
+
+
+def merge_block(context: Context, failure: Failure) -> list[str]:
     """The lines of a `property-violated` block after the class line."""
     signature = failure.signature
     detail = failure.merge
@@ -474,47 +551,40 @@ def merge_block(context: Context, failure: Failure, split: dict) -> list[str]:
         lines.append(f"{BLOCK}also      {', '.join(detail.others)}")
     for side in detail.sides:
         lines.append(f"{BLOCK}observed  {side.side} gives {observed_text(side)}")
-    if failure.found_by is None:
-        lines.append(f"{BLOCK}lix       {merge_lix_line(context, failure, split)}")
-    else:
-        lines.append(f"{BLOCK}lix       {status(failure.lix)}, {failure.lix.outcome}")
-    examples = str(failure.examples)
-    if not failure.shrunk:
-        examples += ", not fully shrunk"
-    lines.append(f"{BLOCK}examples  {examples}")
-    lines.append(f"{BLOCK}definitions")
-    lines += [f"{BLOCK}  {line}" for line in definitions(failure)]
-    lines.append(f"{BLOCK}reproducer")
-    lines += [
-        f"{BLOCK}  {line}" if line else "" for line in reproducer_text(context, failure).splitlines()
-    ]
-    return lines
+    lines.append(f"{BLOCK}lix       {merge_lix_line(context, failure)}")
+    return lines + tail(context, failure)
 
 
-def merge_lix_line(context: Context, failure: Failure, split: dict) -> str:
+def cross_text(failure: Failure) -> str | None:
+    """The `lix` line of a block whose cross-check found a different class."""
+    if failure.cross is not None:
+        return f"different outcome, see differential {failure.cross}"
+    if failure.divergence is not None:
+        return f"different outcome, known divergence {failure.divergence}"
+    return None
+
+
+def merge_lix_line(context: Context, failure: Failure) -> str:
     sides = failure.merge.sides
     if any(s.lix is None for s in sides):
         return "not run, the time budget was spent"
     if not lix_agrees(context, failure):
-        s = failure.signature
-        found = split.get((s.outcome, s.message, s.option, s.position, s.paths, s.relation))
-        return f"different outcome, see differential {found}"
+        changed = next(s for s in sides if s.lix.outcome is not s.cppnix.outcome)
+        return cross_text(failure) or f"{status(changed.lix)}, {changed.lix.outcome}"
     return "same"
 
 
-def lix_line(context: Context, failure: Failure, split: dict) -> str:
+def lix_line(context: Context, failure: Failure) -> str:
+    """`same` when the class agrees and the messages agree under the
+    wording table, the Lix message when only the wording differs, and a
+    pointer to the cross-check result when the class differs."""
     lix = failure.lix
     if lix is None:
         return "not run, the time budget was spent"
     cpp = failure.cppnix
     if lix.outcome is not cpp.outcome:
-        s = failure.signature
-        found = split.get((s.outcome, s.message, s.option, s.position, s.paths, s.relation))
-        return f"different outcome, see differential {found}"
-    signer = context.signer
-    if not has_message(cpp.outcome, cpp.result) or signer.message(lix.result) == signer.message(
-        cpp.result
-    ):
+        return cross_text(failure) or f"{status(lix)}, {lix.outcome}"
+    if not has_message(cpp.outcome, cpp.result) or same_wording(context, lix, cpp):
         return "same"
     return f"{status(lix)}, {raw_message(lix)}"
 
@@ -548,10 +618,7 @@ def to_json(context: Context) -> dict:
                 "foundBy": failure.found_by,
                 "outcome": failure.signature.outcome,
                 "signature": failure.signature.to_json(),
-                "evaluators": {
-                    "cppnix": evaluator_json(context, failure.cppnix),
-                    "lix": evaluator_json(context, failure.lix),
-                },
+                "evaluators": json_evaluators(context, failure),
                 "examples": failure.examples,
                 "shrunk": failure.shrunk,
                 "definitions": json_definitions(failure),
@@ -602,7 +669,21 @@ def to_json(context: Context) -> dict:
         "coverage": [entry.to_json() for entry in context.coverage],
         "hints": hints_json(context),
         "failures": failures,
+        "divergences": [m.to_json() for m in run.divergences],
         "exit": context.exit,
+    }
+
+
+def json_evaluators(context: Context, failure: Failure) -> dict:
+    """Each evaluator's result. A differential failure lists every side."""
+    if failure.differential is not None:
+        return {
+            s.name: evaluator_json(context, Evaluated(s.result, s.outcome))
+            for s in sorted(failure.differential.sides, key=lambda s: s.name)
+        }
+    return {
+        "cppnix": evaluator_json(context, failure.cppnix),
+        "lix": evaluator_json(context, failure.lix),
     }
 
 

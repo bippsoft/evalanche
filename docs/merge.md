@@ -182,7 +182,8 @@ kind leaves every other id as it was, so the signature scheme stays at `2`.
 - **No frame**: the option is `null`.
 
 When Lix gives a different class than CppNix on either side of the shrunk
-case, the run records a `differential` signature with `foundBy` `merge`.
+case, the cross-check of that side records a `differential` signature with
+`foundBy` `merge`, by the rules in [docs/differential.md](differential.md).
 
 ## Report
 
