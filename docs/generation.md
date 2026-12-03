@@ -32,6 +32,94 @@ reproducer, so it has to be readable as well as exact.
   `services.greeter.enable = true;`. An empty attrset stays a leaf, so a dotted
   path never shares a prefix with a `name = { ... };` binding. Names that are
   not identifiers, and the keywords, are quoted.
+- **Path literals** print as `(/. + "<path>")`, which survives spaces.
+- **Hint references** print as an index into their hint set, such as
+  `target.hints.options."services.greeter.package".value`, with a list index
+  written as `builtins.elemAt`. A reference into a `--hints` file starts from
+  an `import` of the file's canonical path.
+- **Nix text** from a `{ nix = "<text>"; }` hint value prints verbatim in
+  parentheses.
+- **Wrappers** print as `lib.mkIf`, `lib.mkMerge [ ... ]`, `lib.mkOverride`
+  and `lib.mkOrder`. A priority or order with a name in lib prints by that
+  name, which is `lib.mkVMOverride`, `lib.mkForce`,
+  `lib.mkImageMediaOverride`, `lib.mkDefault`, `lib.mkOptionDefault`,
+  `lib.mkBefore` and `lib.mkAfter`. A drawn `mkOverride 100` or
+  `mkOrder 1000` prints in full, apart from a definition without the
+  wrapper. `docs/merge.md` describes how the `merge` property draws them.
+
+A generated module is
+`{ ... }: { _file = "<evalanche-generated-N>"; config = { ... }; }`, a function
+of its module arguments. When a value holds Nix text the module is written
+`{ config, lib, pkgs, ... }:` so that the text can read them, and a module
+with a wrapper is written `{ lib, ... }:`. A `Module` node pairs the
+definitions of one module with the index of its `_file`, which modules split
+by `merge.split-merge` share. Module
+arguments are passed lazily, so a target without `pkgs` fails only when the
+text uses it. Putting the definitions under `config` keeps an option named
+`imports` or `options` an option. A generated file holds `target: <module>`,
+and the evaluation applies it to the target, so every generated text is
+evaluated where `target` is bound. `write_modules` writes the files of one
+candidate as `generated-N.nix` and returns their real paths. Those paths are
+the `generated_sources` that `outcome.classify` takes, since a parse error
+names the file and not `_file`.
+
+## Classification
+
+Each type node gets one of three kinds.
+
+1. A node that a row of the built-in table claims gets that row, or a
+   `constraint-mismatch` gap when it fails the row.
+2. A node whose `name` and `functor` are those of a standard type gets that
+   type's strategy. `pkgs`, `fileset`, `optionType` and `optionDeclaration` are
+   `opaque-type` gaps, and so is an `enum` with no value the schema can write.
+3. Anything else, such as a custom `mkOptionType`, is an `unknown-type` gap.
+
+`attrListOf` and `attrListWith` draw a list of 0 to 4 single-key attrsets,
+with keys from the attribute-name strategy and values from the element type.
+The list form passes the check whether or not `asAttrs` is set. The merge
+keeps definition order, so the property tests in #36 can exercise it.
+
+## Finite values and the depth cap
+
+A node has a finite value when one can be drawn from strategies alone. The
+analysis is a least fixed point over the type graph. Containers, `nullOr` and
+deferred modules always have one. `nonEmptyListOf`, `unique` and `functionTo`
+have one when their element does, `either`, `coercedTo` and `attrTag` when any
+branch does, and a submodule when every option it requires does.
+
+A required option whose type has no strategy anywhere is left undefined, as at
+the top level, and does not make its submodule non-finite. A submodule that
+requires an option whose every value contains the submodule again has no
+finite value. The analysis tells the two apart with a second fixed point that
+assumes every submodule is finite. A node that is finite under that assumption
+and not without it gets `no-finite-value`. An `either` drops such a branch, a
+list of such a node stays empty, and an option of such a type is never
+defined.
+
+Lists, attribute lists, attrsets, submodules, `attrTag` and deferred modules
+nest at most 4 deep. At the cap a node draws its smallest valid value. A
+container is empty, `nullOr` is `null`, a submodule defines only the options
+without a default, and `nonEmptyListOf` holds one element at that element's
+own smallest value.
+The round of the fixed point in which a node became finite is its rank, and at
+the cap a node only draws children of a lower rank. That ends generation on
+every recursive type, since each step at the cap lowers the rank.
+
+## Strategies
+
+The strategies follow the tables in #17. Each node becomes one `st.deferred`
+strategy keyed on its id and depth. Weighted choices put the simple choice
+first, so shrinking moves toward undefined options, empty containers, `null`
+and the first edge value.
+
+Hypothesis draws the first choice more often than its weight in examples with
+many choices, because it favours simple examples. The weights hold per draw
+and are checked on a schema with twenty options. In the `scalars` fixture an
+option with a default is left undefined in about 55 percent of examples where
+the weight says one in three.
+
+Four rules come from evaluation and are not in #17.
+
 - **Path literals**: coercing a path literal to a string copies it into the
   store, as `passwdEntry` and string interpolation do. Both evaluators abort
   without a catchable error when the path is missing or its name is not a
