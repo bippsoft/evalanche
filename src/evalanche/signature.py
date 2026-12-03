@@ -47,7 +47,7 @@ from evalanche.constraints import Constraint, NonEmptyList
 from evalanche.strategies import HINTED, Analysis, Option
 from evalanche.values import Attrs, List, NearMiss, Value
 
-SCHEME = 2
+SCHEME = 3
 # Hex digits of a signature id, and the shortest display id.
 ID_LENGTH = 8
 
@@ -68,6 +68,11 @@ QUOTED = re.compile(r"'[^'\n]*'|\"(?:[^\"\\\n]|\\.)*\"")
 FLOAT = re.compile(r"(?<![\w.<])-?\d+\.\d+(?:[eE][+-]?\d+)?(?![\w.>])")
 INT = re.compile(r"(?<![\w.<])-?\d+(?![\w.>])")
 SHOW_SEGMENT = re.compile(r'"((?:[^"\\]|\\.)*)"|([^.]+)')
+# A path to a store entry in any store directory: a directory path, then a
+# name of 32 nix-base32 digits and `-`, then the rest of the path.
+STORE_PATH = re.compile(
+    r"(?<![\w.<>-])(?:/[^\s/'\"`]+)+/[0-9abcdfghijklmnpqrsvwxyz]{32}-[^\s'\"`]*"
+)
 
 
 def has_message(outcome: Outcome, result: RawResult) -> bool:
@@ -78,25 +83,25 @@ def has_message(outcome: Outcome, result: RawResult) -> bool:
     return outcome.has_message
 
 
-def normalise(
-    text: str, store_dir: str, fixture_root: str | None, target_root: str | None = None
-) -> str:
+def normalise(text: str, fixture_root: str | None, target_root: str | None = None) -> str:
     """The message with ANSI codes removed and literals replaced.
 
-    Store paths become `<store-path>`, the fixture directory `<fixture>`,
-    the target root `<root>`, quoted tokens `<name>`, and numbers `<float>`
-    and `<int>`. A quoted builtin name such as `'builtins.head'` names code,
-    not data, and stays. The target root appears where lib lists a
-    definition from a target file, and replacing it keeps the signature the
-    same wherever the target is checked out.
+    The fixture directory becomes `<fixture>`, the target root `<root>`,
+    store paths `<store-path>`, quoted tokens `<name>`, and numbers
+    `<float>` and `<int>`. A quoted builtin name such as `'builtins.head'`
+    names code, not data, and stays. The target root appears where lib
+    lists a definition from a target file, and replacing it keeps the
+    signature the same wherever the target is checked out. It goes before
+    store paths, so a target inside a store reads `<root>/...` too (#58).
+    A store path is any path to an entry named by a store hash, whatever
+    the store directory of the run, so the signature does not depend on it.
     """
     text = strip_ansi(text).strip()
-    store = re.escape(store_dir.rstrip("/"))
-    text = re.sub(store + r"/[0-9a-z]{32}-[^\s'\"`]*", "<store-path>", text)
     if fixture_root:
         text = text.replace(fixture_root, "<fixture>")
     if target_root and target_root != "/":
         text = re.sub(re.escape(target_root.rstrip("/")) + r"(?=[/'`\s]|$)", "<root>", text)
+    text = STORE_PATH.sub("<store-path>", text)
 
     def outside_code(pattern: re.Pattern, replacement, value: str) -> str:
         parts = []
@@ -613,14 +618,13 @@ class Signer:
 
     roots: Roots
     placeholders: Placeholders
-    store_dir: str
     fixture_root: str | None
 
     def message(self, result: RawResult) -> str | None:
         text = error_text(result)
         if text is None:
             return None
-        return normalise(text, self.store_dir, self.fixture_root, self.roots.target)
+        return normalise(text, self.fixture_root, self.roots.target)
 
     def position(self, result: RawResult) -> Position | None:
         frames = self.roots.target_frames(result)

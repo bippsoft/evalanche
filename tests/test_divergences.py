@@ -27,7 +27,7 @@ ENTRIES = divergences.load()
 
 def signer() -> Signer:
     analysis = Analysis({"types": {}, "options": []})
-    return Signer(Roots("/nonexistent", None), Placeholders(analysis), "/nix/store", None)
+    return Signer(Roots("/nonexistent", None), Placeholders(analysis), None)
 
 
 def result(exit_code=1, message=None, stdout="", sig=None, timed_out=False) -> RawResult:

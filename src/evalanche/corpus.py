@@ -284,6 +284,25 @@ class Corpus:
                     with contextlib.suppress(FileNotFoundError):
                         (directory / f"{digest}{suffix}").unlink()
 
+    def move(self, key: str, target: dict, old: str, new: str, scheme: int) -> None:
+        """Move the entry `old`, signed under an older scheme, to the digest
+        `new` under the lock. It keeps `first`, `count` and its definitions.
+        When `new` has an entry already, `old` is removed, and the write
+        that follows merges the observation into `new` as for `changed`."""
+        with self.lock(key, target) as directory:
+            source = directory / f"{old}.json"
+            if not source.is_file():
+                return
+            destination = directory / f"{new}.json"
+            if not destination.is_file():
+                entry = _load(source)
+                entry["signatureScheme"] = scheme
+                entry["digest"] = new
+                _replace(destination, _dump(entry))
+            for suffix in (".json", ".nix"):
+                with contextlib.suppress(FileNotFoundError):
+                    (directory / f"{old}{suffix}").unlink()
+
     def nix_path(self, key: str, digest: str) -> Path:
         return self.directory(key) / f"{digest}.nix"
 

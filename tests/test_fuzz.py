@@ -254,7 +254,7 @@ def test_vendored_lib_frames_are_not_target_frames(tmp_path, form):
         report = to_int_report("./vendored#vendored", cwd=tmp_path)
     else:
         report = to_int_report("-f", "targets.nix", "vendored", cwd=directory)
-    assert report["signatureScheme"] == 2
+    assert report["signatureScheme"] == 3
     assert to_int_position(report) == "to-int.nix:12"
     root = report["target"]["root"]
     assert report["lib"]["root"] == os.path.join(root, "vendor", "lib")
@@ -429,14 +429,43 @@ def test_cross_check_records_a_differential_signature(tmp_path):
     ],
 )
 def test_normalise(raw, normalised):
-    assert signature.normalise(raw, "/nix/store", "/fix/dir") == normalised
+    assert signature.normalise(raw, "/fix/dir") == normalised
 
 
 def test_normalise_replaces_the_target_root():
     text = "- In `/src/greeter/mod.nix': 0\n- In `/src/greeterx/b.nix': 1"
-    assert signature.normalise(text, "/nix/store", None, "/src/greeter") == (
+    assert signature.normalise(text, None, "/src/greeter") == (
         "- In `<root>/mod.nix': <int>\n- In `/src/greeterx/b.nix': <int>"
     )
+
+
+HASH = "a" * 32
+OTHER = "d" * 32
+
+
+@pytest.mark.parametrize("store", ["/nix/store", "/tmp/build/store"])
+def test_normalise_store_paths_without_the_store_dir(store):
+    """A target inside a store and another store entry read the same
+    whatever the store directory of the run (#58)."""
+    root = f"{store}/{HASH}-source/nixos/modules/testing"
+    own = f"module `{root}/service-runner.nix` needs the argument `pkgs`"
+    assert signature.normalise(own, None, root) == (
+        "module `<root>/service-runner.nix` needs the argument `pkgs`"
+    )
+    other = f"- In `/nix/store/{OTHER}-source/nixos/modules/misc/x.nix': 1"
+    assert signature.normalise(other, None, root) == "- In `<store-path>': <int>"
+    flake = f"- In `{store}/{HASH}-source/mod.nix': 1\n- In `{store}/{HASH}-source/b.nix': 2"
+    assert signature.normalise(flake, None, f"{store}/{HASH}-source") == (
+        "- In `<root>/mod.nix': <int>\n- In `<root>/b.nix': <int>"
+    )
+
+
+def test_normalise_store_path_needs_a_store_name():
+    # A segment of 32 digits holds a letter outside nix-base32, or has no `-`.
+    assert signature.normalise("/x/" + "e" * 32 + "-y", None) == "/x/" + "e" * 32 + "-y"
+    assert signature.normalise("/x/" + "a" * 32, None) == "/x/" + "a" * 32
+    url = "see file:///nix/store/" + "a" * 32 + "-source/x.nix"
+    assert signature.normalise(url, None) == "see file://<store-path>"
 
 
 def test_signature_ids():

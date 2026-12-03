@@ -571,7 +571,7 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
                 fuzzer = next(iter(replayer.fuzzers.values()))
                 signers.append(fuzzer.signer)
                 use_recorder(recorder, fuzzer)
-                write(recorder, result.failure)
+                write(recorder, result.failure, result)
         replayed = sum(r.result != replay.NOT_REPLAYED for r in results)
         replay_seconds = time.monotonic() - start
         print(
@@ -579,7 +579,9 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
             file=sys.stderr,
         )
     before = {e.digest for e in stored.entries} if stored is not None else set()
-    before |= {r.failure.digest for r in results if r.result == replay.CHANGED}
+    before |= {
+        r.failure.digest for r in results if r.result == replay.CHANGED or r.moved is not None
+    }
     # Entries the deadline cut. A signature exploring finds with one of
     # these digests is known and is not shrunk again.
     unreplayed = {r.digest for r in results if r.result == replay.NOT_REPLAYED}
@@ -682,12 +684,17 @@ def keep_current(recorder: replay.Recorder, loop: str, key: tuple, failure: fuzz
         print(f"evalanche: corpus: {exc}", file=sys.stderr)
 
 
-def write(recorder: replay.Recorder | None, failure: fuzz.Failure) -> None:
-    """Write one failure to the corpus. A refused definition is reported
+def write(
+    recorder: replay.Recorder | None, failure: fuzz.Failure, result: replay.Result | None = None
+) -> None:
+    """Write one failure to the corpus, after moving the entry of a replay
+    `result` signed under an older scheme. A refused definition is reported
     and the failure keeps its inline reproducer."""
     if recorder is None:
         return
     try:
+        if result is not None:
+            recorder.move(result)
         recorder.write(failure)
     except (corpus.CorpusError, OSError) as exc:
         print(f"evalanche: corpus: {exc}", file=sys.stderr)
@@ -898,7 +905,7 @@ def replay_target(args, store: corpus.Corpus, directory: corpus.TargetDir, entri
         if recorder.placeholders is None:
             recorder.placeholders = replayer.fuzzers[entry.found_by or entry.signature.property].placeholders
         if result.result in (replay.FAILING, replay.CHANGED):
-            write(recorder, result.failure)
+            write(recorder, result.failure, result)
         out["results"].append(result)
     name_ids(store, directory.key, [], out["results"])
     if args.retire:

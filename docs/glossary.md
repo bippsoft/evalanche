@@ -452,12 +452,13 @@ draws it. Built in [#35][i35].
 The CppNix message with ANSI codes stripped and literals replaced by `<int>`,
 `<float>`, `<name>`, `<store-path>`, `<fixture>` and `<root>`. Settled in
 [#14][c14]. `<root>` replaces the target root, which lib prints in the
-definition list of a type check.
+definition list of a type check. It goes before `<store-path>`, which
+replaces a path to a store entry in any store directory, as #58 decided.
 
 ## Observation record
 
 The `first` or `last` record of a corpus entry: the time, command, seed,
-versions, `lib`, host, locked ref, and one object per evaluator with its
+versions, `lib`, the target root, host, locked ref, and one object per evaluator with its
 outcome, message and position. Settled in [#20][c20], with the evaluator
 list from [#45][i45].
 

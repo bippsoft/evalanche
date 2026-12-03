@@ -411,17 +411,6 @@ def by_paths(outcome, paths, definitions, reproducer, **kw) -> Expected:
 # inside the nixpkgs tree and outside the lib root, so its frames stay target
 # frames while the frames in `lib` are left out (#50).
 SERVICE_RUNNER = pinned_lib().parent / "nixos" / "modules" / "testing" / "service-runner.nix"
-# The message names the module file. Store paths are normalised before the
-# target root, so the file reads `<store-path>` when the pinned tree lies in
-# the evaluators' store and `<root>/service-runner.nix` under the private
-# store of the `fuzz` check.
-SERVICE_RUNNER_FILE = (
-    "<store-path>"
-    if str(SERVICE_RUNNER).startswith(os.environ.get("NIX_STORE_DIR", "/nix/store").rstrip("/") + "/")
-    else "<root>/service-runner.nix"
-)
-
-
 # The cross-check signature of `differs`, which its CppNix signature
 # names in the `lix` line.
 DIFFERS_CROSS_CHECK = Expected(
@@ -682,7 +671,7 @@ VALID_INPUT_ROWS = (
         Planted(
             (
                 eval_error(
-                    f"evalanche target error: module `{SERVICE_RUNNER_FILE}` needs the argument "
+                    "evalanche target error: module `<root>/service-runner.nix` needs the argument "
                     "`pkgs`, which the path shorthand does not provide. Write a target "
                     "file that sets `specialArgs.pkgs` and run it with `-f FILE NAME`.",
                     "systemd.services.<name>.runner",

@@ -7,7 +7,6 @@ import pytest
 from evalanche import wording
 from evalanche.signature import normalise
 
-STORE = "/nix/store"
 
 # Each pair with the raw CppNix and Lix messages that a probe gave.
 MEASURED = [
@@ -67,7 +66,7 @@ MEASURED = [
 
 @pytest.mark.parametrize(("id", "cppnix", "lix"), MEASURED, ids=[m[0] for m in MEASURED])
 def test_pair_folds_the_measured_messages(id, cppnix, lix):
-    cpp, lx = normalise(cppnix, STORE, None), normalise(lix, STORE, None)
+    cpp, lx = normalise(cppnix, None), normalise(lix, None)
     (found,) = [p for p in wording.PAIRS if p.id == id]
     assert found.cppnix.fullmatch(cpp), cpp
     assert found.lix.fullmatch(lx), lx
@@ -80,7 +79,7 @@ def test_every_pair_is_measured():
 
 
 def test_other_messages_key_on_their_text():
-    message = normalise("attribute 'convertHash' missing", STORE, None)
+    message = normalise("attribute 'convertHash' missing", None)
     assert wording.key(message) == ("message", "attribute <name> missing")
     assert wording.same(message, message)
     assert not wording.same(message, "list index <int> is out of bounds")
@@ -91,4 +90,4 @@ def test_pairs_do_not_fold_each_other():
     agree."""
     for id, cppnix, lix in MEASURED:
         for text in (cppnix, lix):
-            assert wording.pair(normalise(text, STORE, None)).id == id
+            assert wording.pair(normalise(text, None)).id == id

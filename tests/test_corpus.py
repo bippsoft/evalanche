@@ -122,7 +122,7 @@ def test_fuzz_writes_an_entry(head: Path, tmp_path: Path):
     }
     entry = stored(root)[failure["digest"]]
     assert entry["format"] == 1
-    assert entry["signatureScheme"] == 2
+    assert entry["signatureScheme"] == 3
     assert entry["digest"].startswith(failure["id"])
     assert Signature.from_stored(entry["components"]).digest == entry["digest"]
     assert entry["components"]["message"] == "'builtins.head' called on an empty list"
@@ -225,6 +225,85 @@ def test_change_reports_changed(head: Path):
     assert human.returncode == 1
     assert "stored    property=valid-input" in human.stdout
     assert f"now       {new['id']} property=valid-input" in human.stdout
+
+
+def as_scheme_2(root: Path, digest: str, monkeypatch, keep: bool = False) -> str:
+    """Write the entry `digest` as a scheme 2 entry would be stored, and
+    return its scheme 2 digest. The entry itself is removed unless `keep`."""
+    from evalanche import signature
+
+    (directory,) = (root / "corpus").iterdir()
+    entry = json.loads((directory / f"{digest}.json").read_text())
+    with monkeypatch.context() as patch:
+        patch.setattr(signature, "SCHEME", 2)
+        old = Signature.from_stored(entry["components"]).digest
+    assert old != digest
+    entry["signatureScheme"] = 2
+    entry["digest"] = old
+    (directory / f"{old}.json").write_text(json.dumps(entry))
+    (directory / f"{old}.nix").write_text((directory / f"{digest}.nix").read_text())
+    if not keep:
+        (directory / f"{digest}.json").unlink()
+        (directory / f"{digest}.nix").unlink()
+    return old
+
+
+def test_older_scheme_entry_moves_to_the_new_digest(head: Path, monkeypatch):
+    first = json.loads(fuzz(head).stdout)
+    ((digest, entry),) = stored(head / ".evalanche").items()
+    assert entry["first"]["target"] == {"root": str(head)}
+    old = as_scheme_2(head / ".evalanche", digest, monkeypatch)
+    done, report = replay_json(head)
+    assert done.returncode == 1
+    (result,) = entries(report)
+    assert (result["result"], result["digest"], result["movedFrom"]) == ("failing", digest, old)
+    assert result["id"] == first["failures"][0]["id"]
+    (moved,) = stored(head / ".evalanche").values()
+    assert (moved["signatureScheme"], moved["digest"], moved["count"]) == (3, digest, 2)
+    assert moved["first"] == entry["first"]
+    assert moved["definitions"] == entry["definitions"]
+    (directory,) = (head / ".evalanche" / "corpus").iterdir()
+    assert [p.name for p in directory.glob("*.nix")] == [f"{digest}.nix"]
+    _, again = replay_json(head)
+    (result,) = entries(again)
+    assert (result["result"], result["movedFrom"]) == ("failing", None)
+
+
+def test_fuzz_moves_an_older_scheme_entry(head: Path, monkeypatch):
+    fuzz(head)
+    ((digest, _),) = stored(head / ".evalanche").items()
+    old = as_scheme_2(head / ".evalanche", digest, monkeypatch)
+    done = evalanche(
+        "fuzz", "--seed", "2", "--max-examples", "60", "head-empty-list.nix", cwd=head
+    )
+    assert done.returncode == 1, done.stderr
+    assert f", re-signed from {old[:8]}" in done.stdout
+    assert "   status    known" in done.stdout
+    assert "fuzz: shrinking" not in done.stderr
+    assert set(stored(head / ".evalanche")) == {digest}
+
+
+def test_older_scheme_entry_merges_into_an_existing_digest(head: Path, monkeypatch):
+    fuzz(head)
+    ((digest, entry),) = stored(head / ".evalanche").items()
+    old = as_scheme_2(head / ".evalanche", digest, monkeypatch, keep=True)
+    _, report = replay_json(head)
+    results = {r["movedFrom"]: r for r in entries(report)}
+    assert results[old]["result"] == "failing"
+    assert results[None]["result"] == "failing"
+    (merged,) = stored(head / ".evalanche").values()
+    assert (merged["digest"], merged["count"]) == (digest, 2)
+    assert merged["first"] == entry["first"]
+
+
+def test_older_scheme_entry_with_other_components_is_changed(head: Path, monkeypatch):
+    fuzz(head)
+    ((digest, _),) = stored(head / ".evalanche").items()
+    old = as_scheme_2(head / ".evalanche", digest, monkeypatch)
+    edit(head, 'throw "no hosts"')
+    _, report = replay_json(head)
+    (result,) = entries(report)
+    assert (result["result"], result["digest"], result["movedFrom"]) == ("changed", old, None)
 
 
 # Selection, target errors and flags.

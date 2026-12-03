@@ -410,7 +410,6 @@ class Fuzzer:
         self.signer = Signer(
             Roots(loaded.root, loaded.lib_root),
             self.placeholders,
-            self.store_dir,
             str(self.fixture.root),
         )
         self.gaps = _GapPaths(entries, self.placeholders)

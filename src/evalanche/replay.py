@@ -14,6 +14,9 @@ entries after the baseline, and `evalanche replay` replays any entries.
 - `changed`: the definitions give a different failure signature.
 - `target-error`: the target fails to load or its baseline fails.
 
+An entry signed under an older signature scheme whose new signature has
+the stored components is `failing` and moves to the new digest (#58).
+
 An entry with `foundBy` is a cross-check signature. Its new signature is
 the cross-check of the case when there is one, and otherwise the ordinary
 signature of the case, so a Lix class that now agrees with CppNix is
@@ -104,9 +107,14 @@ class Result:
     # The display id of the entry a `changed` result wrote.
     new_display: str | None = None
     retired: bool = False
+    # The stored digest of an entry signed under an older scheme, which
+    # moves to the digest of `failure`.
+    moved: str | None = None
 
     @property
     def digest(self) -> str:
+        if self.moved is not None and self.failure is not None:
+            return self.failure.digest
         return self.entry.digest
 
     def summary(self) -> str:
@@ -128,6 +136,7 @@ class Result:
             "detail": self.detail,
             "components": self.entry.data["components"],
             "foundBy": self.entry.found_by,
+            "movedFrom": self.moved,
             "new": new,
             "retired": self.retired,
         }
@@ -236,12 +245,28 @@ def replay_order(entries: Iterable[Entry]) -> list[Entry]:
     return sorted(entries, key=lambda e: ((e.data.get("last") or {}).get("time") or "", e.digest))
 
 
+def resigned(entry: Entry, failure: Failure) -> bool:
+    """Whether `failure` is the signature of an entry signed under an older
+    scheme: its components and `foundBy` equal the stored ones."""
+    scheme = entry.data.get("signatureScheme")
+    return (
+        isinstance(scheme, int)
+        and scheme < SCHEME
+        and failure.found_by == entry.found_by
+        and failure.signature.stored() == entry.data["components"]
+    )
+
+
 def classify(entry: Entry, fuzzer: Fuzzer, candidate, cases, evaluated) -> Result:
     failures: list[Failure] = []
     known: dict[tuple, Failure] = {}
+
+    def same(failure: Failure) -> bool:
+        return failure.digest == entry.digest or resigned(entry, failure)
+
     for key, found in cases:
         own = next((f for f in found if f.found_by is None), found[0] if found else None)
-        if own is not None and own.digest == entry.digest:
+        if own is not None and same(own):
             known[key] = own
         for failure in found:
             if all(f.digest != failure.digest for f in failures):
@@ -249,6 +274,9 @@ def classify(entry: Entry, fuzzer: Fuzzer, candidate, cases, evaluated) -> Resul
     match = next((f for f in failures if f.digest == entry.digest), None)
     if match is not None:
         return Result(entry, FAILING, failure=match, known=known)
+    match = next((f for f in failures if resigned(entry, f)), None)
+    if match is not None:
+        return Result(entry, FAILING, failure=match, known=known, moved=entry.digest)
     if failures:
         if entry.found_by is not None:
             new = next((f for f in failures if f.found_by is not None), failures[0])
@@ -369,6 +397,7 @@ class Recorder:
             "command": self.command,
             "seed": self.seed,
             "evalanche": __version__,
+            "target": {"root": context.loaded.root},
             "lib": lib_record(context),
             "host": report.host(),
             "ref": locked_ref(context.loaded),
@@ -451,6 +480,12 @@ class Recorder:
         failure.repro = str(self.corpus.nix_path(self.key, failure.digest))
         failure.repro_text = render(written)
         return written
+
+    def move(self, result: Result) -> None:
+        """Move an entry signed under an older scheme to its new digest,
+        before the failure is written."""
+        if result.moved is not None and result.failure is not None:
+            self.corpus.move(self.key, self.target, result.moved, result.failure.digest, SCHEME)
 
     def keep_current(self, loop: str, key: tuple, failure: Failure) -> None:
         """A provisional save while shrinking. An earlier provisional entry

@@ -516,6 +516,8 @@ def result_lines(result) -> list[str]:
     text = f"{id}  {result.result:<8}  {result.summary()}"
     if result.detail is not None:
         text += f", now {result.detail}"
+    if result.moved is not None:
+        text += f", re-signed from {result.moved[:8]}"
     lines = [text]
     if result.failure is not None and result.result == "changed":
         pad = " " * (len(id) + 2)

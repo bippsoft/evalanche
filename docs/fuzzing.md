@@ -312,11 +312,15 @@ the sorted declared option paths that the shrunk example defines.
 
 Normalisation strips colour codes and OSC 8 hyperlinks, which Lix 2.95.4 puts
 around attribute names in printed values and which carry the host name. It
-then replaces store paths with `<store-path>`, the fixture directory with
-`<fixture>`, the target root with `<root>`, quoted tokens with `<name>`, and
+then replaces the fixture directory with `<fixture>`, the target root with
+`<root>`, store paths with `<store-path>`, quoted tokens with `<name>`, and
 numbers with `<float>` and `<int>`. The target root appears where a type
 check lists a definition from a target file, so without it the signature
-would change with the checkout location. A quoted builtin name such as `'builtins.head'` and a code span such
+would change with the checkout location. The target root goes before store
+paths, so a file of a target inside a store reads `<root>/...` as well, and
+two target files stay apart. A store path is any path whose entry name is
+32 nix-base32 digits and `-`, in any store directory, so a run with another
+`NIX_STORE_DIR` signs the same way (#58). A quoted builtin name such as `'builtins.head'` and a code span such
 as an option path in `` `a.b' `` stay as they are.
 
 A target frame is a frame whose canonical file lies under the target root
@@ -338,8 +342,10 @@ and every frame under the target root counts.
 
 The id is the first 8 hex digits of sha256 over the scheme version and the
 components, each written `name=value` and joined by NUL bytes. The scheme is
-`2` since the lib root rule of #40, which moved positions for targets with a
-copy of `lib` under the root.
+`3` since #58, which replaces the target root before store paths and finds
+store paths in any store directory. Scheme `2` came with the lib root rule
+of #40, which moved positions for targets with a copy of `lib` under the
+root.
 
 When Lix gives a different class for a shrunk example, the cross-check
 records a `differential` signature with `foundBy` set to `valid-input`. It

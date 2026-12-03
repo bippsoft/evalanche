@@ -121,7 +121,7 @@ its value at the signature option, and otherwise an evaluator that the
 signature does not show ends with its message.
 
 ```
-1  differential  success | success  a14376f6
+1  differential  success | success  cba684a8
    groups    cppnix | lix
    same.result differs between groups
    option    same.result

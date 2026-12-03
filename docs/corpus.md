@@ -41,7 +41,8 @@ the name.
 The lib root is not part of the identity.
 
 `<digest>` is the full sha256 that the signature id is cut from. File names
-never change. The display id is computed when the corpus is read, as the
+never change, except when replay moves an entry signed under an older
+signature scheme, described under [Replay](#replay). The display id is computed when the corpus is read, as the
 shortest prefix of 8 or more hex digits that is unique within the target
 directory, so a collision lengthens the id and never renames a file.
 
@@ -88,7 +89,8 @@ the run ends.
 - `count`, the number of runs that observed the signature.
 
 An observation record holds `time` in UTC, `command` (`fuzz` or `replay`),
-`seed` (`null` for `replay`), the `evalanche` version, `lib` with `version`,
+`seed` (`null` for `replay`), the `evalanche` version, `target` with `root`,
+the canonical target root as in the JSON report, `lib` with `version`,
 `source`, `rev`, `root` and `rootSource`, `host`, `ref` (the locked ref of a
 flake target, else `null`), and `evaluators`. `evaluators` is a list with
 one object per evaluator of the run, each with `name`, `kin`, `version`,
@@ -113,7 +115,7 @@ explores.
 - Replay results form a `known failures` group in the human report, with
   the display id, result and signature of each entry, and the JSON report
   has a `corpus` array with `id`, `digest`, `target`, `result`, `detail`,
-  `components`, `foundBy`, `new` and `retired`. With `--no-corpus` the
+  `components`, `foundBy`, `movedFrom`, `new` and `retired`. With `--no-corpus` the
   array is `null`.
 - `failing` and `changed` entries count toward exit `1`. A deliberate
   failure is silenced with an `expect` hint.
@@ -239,6 +241,18 @@ classified with the current hints. The result is one of these.
   target error is printed once.
 
 `not-replayed` occurs only in `fuzz`, since `replay` has no deadline.
+
+An entry stored under an older `signatureScheme` has a digest that no new
+signature can have, since the scheme is part of the digest. Replay compares
+the stored components and `foundBy` with those of each new signature
+instead. When they are equal, the result is `failing` and the entry moves
+to the new digest under the target lock, keeping `first`, `count` and its
+definitions. Its `.json` and `.nix` files under the old digest are removed,
+and when the new digest already has an entry, the observation merges into
+that entry as for `changed`. The human line ends with
+`re-signed from <old id>`, and the `corpus` array has `movedFrom` with the
+old digest, else `null`. An entry whose normalised text changed with the
+scheme comes out `changed` once, and `replay --retire` clears the old entry.
 
 An entry with `foundBy` set is a cross-check signature. It compares against
 the new cross-check signature, and when the evaluators now agree on a bug
