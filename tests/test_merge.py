@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from evalanche import merge, success
-from evalanche.evaluators import EVALUATORS, pinned_lib
+from evalanche import merge, reproducer, success, targets
+from evalanche.evaluators import CPPNIX, EVALUATORS, pinned_lib
 from evalanche.signature import Placeholders
 from evalanche.strategies import Analysis
 from evalanche.values import (
@@ -30,10 +31,15 @@ from evalanche.values import (
     MkOrder,
     MkOverride,
     Module,
+    PathLiteral,
     Str,
     module_text,
     to_nix,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import reproduce  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "fuzz"
 CLEAN = FIXTURES / "clean" / "merge.nix"
@@ -64,12 +70,8 @@ def nested(path: str, value) -> Attrs:
 
 
 def pick(index: int):
-    """A draw function that takes choice `index` of a `sampled_from`."""
-
-    def draw(strategy):
-        return strategy.elements[index]
-
-    return draw
+    """A choice function that takes choice `index`."""
+    return lambda items: items[index]
 
 
 # The printer.
@@ -311,6 +313,101 @@ def test_permute_moves_only_order_independent_positions(relations):
         Module(0, nested("merge", attrs(tags=List((Str("a"),))))),
         Module(1, nested("merge.mode", MkMerge((MkIf(True, Str("slow")), Str("slow"))))),
     )
+
+
+def test_permute_variants_give_each_move_once(relations):
+    base = (
+        Module(0, nested("merge.mode", Str("slow"))),
+        Module(1, attrs()),
+        Module(2, attrs()),
+    )
+    out = list(relations.variants("permute", base))
+    assert out == [
+        (Module(0, attrs()), Module(1, nested("merge.mode", Str("slow"))), Module(2, attrs())),
+        (Module(0, attrs()), Module(1, attrs()), Module(2, nested("merge.mode", Str("slow")))),
+    ]
+    assert list(relations.variants("permute", base[:1])) == []
+    assert len(list(relations.variants("unwrap-if", (Module(0, nested("merge.mode", MkIf(True, Str("a")))),)))) == 1
+
+
+# Simplifying a shrunk case (#62).
+
+
+def test_simpler_bases_drop_empty_modules_then_spare_wrappers():
+    value = MkMerge((MkOverride(100, MkIf(True, Str("a"))),))
+    base = (
+        Module(0, attrs()),
+        Module(1, nested("merge", MkIf(True, attrs(mode=value)))),
+        Module(2, attrs()),
+    )
+    out = list(merge.simpler_bases(base))
+    wrapped = nested("merge", MkIf(True, attrs(mode=value)))
+    assert out[:2] == [
+        (Module(0, wrapped), Module(1, attrs())),
+        (Module(0, attrs()), Module(1, wrapped)),
+    ]
+    configs = [o[1].config for o in out[2:]]
+    assert configs == [
+        nested("merge", attrs(mode=value)),
+        nested("merge", MkIf(True, attrs(mode=MkOverride(100, MkIf(True, Str("a")))))),
+        nested("merge", MkIf(True, attrs(mode=MkMerge((MkIf(True, Str("a")),))))),
+        nested("merge", MkIf(True, attrs(mode=MkMerge((MkOverride(100, Str("a")),))))),
+    ]
+    assert all(o[0] == base[0] and o[2] == base[2] for o in out[2:])
+
+
+def test_simpler_bases_keep_meaningful_wrappers():
+    kept = (
+        MkIf(False, Str("a")),
+        MkOverride(50, Str("a")),
+        MkOrder(1000, Str("a")),
+        MkMerge((Str("a"), Str("b"))),
+    )
+    for value in kept:
+        assert list(merge.simpler_bases((Module(0, nested("merge.mode", value)),))) == []
+    # The only module stays, even when empty.
+    assert list(merge.simpler_bases((Module(0, attrs()),))) == []
+    # A list element under `mkIf true` is unwrapped in place.
+    listed = nested("merge.tags", List((MkIf(True, Str("a")), Str("b"))))
+    (out,) = merge.simpler_bases((Module(0, listed),))
+    assert out == (Module(0, nested("merge.tags", List((Str("a"), Str("b"))))),)
+
+
+def test_merge_reproducer_prints_missing_paths_as_text(tmp_path):
+    """A side value that holds a missing path prints as its text in the
+    thrown comparison on both evaluators, through the walker that both
+    sides already pass."""
+    module = tmp_path / "paths.nix"
+    module.write_text(
+        "{ lib, ... }:\n"
+        "{\n"
+        "  options.files = lib.mkOption { type = lib.types.attrsOf lib.types.path; };\n"
+        "}\n"
+    )
+    loaded = targets.load(CPPNIX, targets.from_paths([str(module)]))
+    header = reproducer.Header(
+        target=loaded.name,
+        lib="pinned",
+        property="merge.permute",
+        signature="none",
+        expected="throws",
+        options=(),
+    )
+    missing = str(tmp_path / "missing")
+    sides = [
+        ("base", [Module(0, nested("files.a", PathLiteral(missing + "-a")))]),
+        ("permuted", [Module(0, nested("files.a", PathLiteral(missing + "-b")))]),
+    ]
+    text = reproducer.render_merge(
+        header, loaded, sides, False, "permute", "files.<name>", ("files", "a")
+    )
+    want = (
+        f'permute: files.<name> is "{missing}-a" for base and "{missing}-b" for permuted'
+    )
+    for evaluator in EVALUATORS:
+        run = reproduce.run(text, tmp_path / "repro.nix", evaluator)
+        assert run.returncode == 1, run.stderr
+        assert want in run.stderr, run.stderr
 
 
 # The #29 correction.

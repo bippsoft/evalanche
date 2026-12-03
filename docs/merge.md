@@ -172,6 +172,31 @@ which `permute` and `split-merge` reorder.
 
 Each case counts once in `run.outcomes`, under the class of its base side.
 
+## Shrinking
+
+The Hypothesis pass shrinks each merge signature as for `valid-input`. A
+case can still keep structure the failure does not need, since one choice
+early in the draw moves every draw after it. A namespace `mkIf true` that
+Hypothesis drops changes which modules `permute` can move into, for
+example, so an empty target module stays with it.
+
+A second pass then works on the base modules of each shrunk case, in the
+order the signatures were found. It tries these removals, in this order.
+
+- **Empty module**: a generated module with no definitions, while another
+  module remains. The modules left are numbered from 0 again.
+- **Spare wrapper**: one `mkIf true`, `mkOverride 100` or `mkMerge` of one
+  element anywhere in a module, outermost first. Each leaves the value as
+  it was.
+
+Each simpler base is paired with every transformed side its relation
+gives, one per choice of site and target, and the first case that still
+gives the signature replaces the shrunk case. The pass repeats until no
+removal keeps the signature. It draws nothing from Hypothesis, so the
+result depends on the shrunk case alone and is the same in the dev shell
+and the built package. A smaller case found here is saved to the corpus as
+a provisional entry, like one the Hypothesis pass finds.
+
 ## Signatures
 
 A `property-violated` signature has the components `property` `merge`,
@@ -219,8 +244,11 @@ an `eval` helper that evaluates the configuration the way `targets.nix`
 does. It selects the option on each side with `or null` and returns the
 base value when they are equal. Otherwise it throws
 `<relation>: <option> is <v1> for base and <v2> for <label>`, with each
-value through `builtins.toJSON`. A failing side fails the comparison with
-its own error, so the reproducer exits 1 under both evaluators either way.
+value through `builtins.toJSON`. Each value is selected from the walked
+configuration, so a path prints as its text and a missing path file does
+not stop the throw. `tests/test_merge.py` checks this on both evaluators.
+A failing side fails the comparison with its own error, so the reproducer
+exits 1 under both evaluators either way.
 
 A class signature recorded under `merge` gets the `valid-input` form of
 reproducer over the modules of the side that hit the class.

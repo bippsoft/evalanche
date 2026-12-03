@@ -54,12 +54,18 @@ side, or None when the relation does not apply, which rejects the draw.
   below it. A wrapper on an option value is never a namespace wrapper, so
   the relation never crosses an `attrsOf` or `lazyAttrsOf` element, where
   the pinned lib gives a different value (#29).
+
+**Shrinking.** After the Hypothesis pass, `MergeFuzzer.simplify` removes
+spare structure from the base modules of each shrunk case: an empty
+module, then one `mkIf true`, `mkOverride 100` or `mkMerge` of one
+element at a time. Each simpler base is tried with every transformed side
+its relation gives, and the first case that keeps the signature stays.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -69,7 +75,7 @@ from hypothesis import strategies as st
 from evalanche import coverage, harness, success, targets
 from evalanche.constraints import Constraint, IntRange, NonEmptyList, Numbers, Paths, Strings
 from evalanche.evaluators import LIX
-from evalanche.fuzz import Evaluated, Failure, Fuzzer, SignatureFailure
+from evalanche.fuzz import Evaluated, Failure, Fuzzer, InternalError, SignatureFailure
 from evalanche.outcome import Kind, Outcome
 from evalanche.signature import (
     LIST_ENTRY,
@@ -1286,21 +1292,44 @@ class Relations:
         self.shape = shape
         self.sites = _Sites(shape, table)
 
-    def apply(self, relation: str, modules: tuple[Module, ...], draw) -> tuple[Module, ...] | None:
-        out = getattr(self, relation.replace("-", "_"))(modules, draw)
+    def apply(
+        self, relation: str, modules: tuple[Module, ...], choose: Callable
+    ) -> tuple[Module, ...] | None:
+        """The transformed side, or None. A relation with a choice calls
+        `choose` once with its non-empty list of choices and takes the
+        item it returns."""
+        out = getattr(self, relation.replace("-", "_"))(modules, choose)
         if out is None or out == modules:
             return None
         return out
 
-    def drop_losers(self, modules, draw):
+    def variants(self, relation: str, modules: tuple[Module, ...]) -> Iterator[tuple[Module, ...]]:
+        """Every transformed side the relation can give, one per choice in
+        choice order, without repeats."""
+        seen: list[tuple[Module, ...]] = []
+        index, count = 0, 1
+        while index < count:
+
+            def choose(items, index=index):
+                nonlocal count
+                count = len(items)
+                return items[index]
+
+            out = self.apply(relation, modules, choose)
+            index += 1
+            if out is not None and out not in seen:
+                seen.append(out)
+                yield out
+
+    def drop_losers(self, modules, choose):
         return _DropLosers(self.shape).run(modules)
 
-    def unwrap_if(self, modules, draw):
+    def unwrap_if(self, modules, choose):
         walk = _UnwrapIf(self.shape)
         context = self.shape.context(None)
         return tuple(Module(m.file, walk.options(context, m.config)) for m in modules)
 
-    def permute(self, modules, draw):
+    def permute(self, modules, choose):
         if len(modules) < 2:
             return None
         moves = []
@@ -1314,18 +1343,18 @@ class Relations:
                     moves.append((site, target, inserted))
         if not moves:
             return None
-        site, target, inserted = draw(st.sampled_from(moves))
+        site, target, inserted = choose(moves)
         out = list(modules)
         source = modules[site.module]
         out[site.module] = Module(source.file, _without(source.config, site.steps))
         out[target] = Module(modules[target].file, inserted)
         return tuple(out)
 
-    def split_merge(self, modules, draw):
+    def split_merge(self, modules, choose):
         sites = self.sites.merges(modules)
         if not sites:
             return None
-        site = draw(st.sampled_from(sites))
+        site = choose(sites)
         module = modules[site.module]
         node = get(module.config, site.steps)
         items = list(node.items)
@@ -1335,11 +1364,11 @@ class Relations:
         split += [Module(module.file, _nested_attrs(site.steps, item)) for item in items[1:]]
         return (*modules[: site.module], *split, *modules[site.module + 1 :])
 
-    def push_down(self, modules, draw):
+    def push_down(self, modules, choose):
         sites = self.sites.namespace_wrappers(modules)
         if not sites:
             return None
-        site = draw(st.sampled_from(sites))
+        site = choose(sites)
         module = modules[site.module]
         wrapper = get(module.config, site.steps)
         pushed = _push(wrapper, wrapper.content, site.context, site.rel)
@@ -1382,12 +1411,56 @@ class CaseStrategy:
             relation = draw(st.sampled_from(self.relations))
             spread = Spread(self, draw, relation)
             base = spread.modules(draw(config), relation)
-            transformed = self.apply.apply(relation, base, draw)
+            transformed = self.apply.apply(
+                relation, base, lambda items: draw(st.sampled_from(items))
+            )
             if transformed is None:
                 reject()
             return MergeCase(relation, base, transformed)
 
         return case()
+
+
+# Simplifying a shrunk case (#62).
+
+
+def _spare(value: Value, steps: Steps = ()) -> Iterator[tuple[Steps, Value]]:
+    """Each `mkIf true`, `mkOverride 100` and `mkMerge` of one element in
+    a module config, outermost first, with what replaces it. Each one
+    leaves the value as it was."""
+    match value:
+        case MkIf(True, content) | MkOverride(100, content):
+            yield steps, content
+            yield from _spare(content, (*steps, CONTENT))
+        case MkIf(_, content) | MkOverride(_, content) | MkOrder(_, content):
+            yield from _spare(content, (*steps, CONTENT))
+        case MkMerge(items):
+            if len(items) == 1:
+                yield steps, items[0]
+            for i, item in enumerate(items):
+                yield from _spare(item, (*steps, i))
+        case Attrs(items):
+            for name, item in items:
+                yield from _spare(item, (*steps, name))
+        case List(items):
+            for i, item in enumerate(items):
+                yield from _spare(item, (*steps, i))
+
+
+def simpler_bases(modules: tuple[Module, ...]) -> Iterator[tuple[Module, ...]]:
+    """The base modules with one piece of spare structure removed: an
+    empty module, while another module remains, then one wrapper from
+    `_spare`. The modules left after a removal are numbered again from 0,
+    as generation numbers them."""
+    if len(modules) > 1:
+        for index, module in enumerate(modules):
+            if not module.config.items:
+                kept = modules[:index] + modules[index + 1 :]
+                yield tuple(Module(n, m.config) for n, m in enumerate(kept))
+    for index, module in enumerate(modules):
+        for steps, inner in _spare(module.config):
+            config = replace(module.config, steps, inner)
+            yield (*modules[:index], Module(module.file, config), *modules[index + 1 :])
 
 
 def side_text(modules: tuple[Module, ...]) -> str:
@@ -1700,6 +1773,56 @@ class MergeFuzzer(Fuzzer):
         self.outcomes["cppnix"][base.outcome] += 1
         if base.outcome is Outcome.EXPECTED_ERROR:
             self.expect.count(base.result)
+
+    # Shrinking.
+
+    def shrink(self, test) -> None:
+        """The Hypothesis pass, then `simplify` on each shrunk signature in
+        the order the signatures were found."""
+        super().shrink(test)
+        for key in [k for k in self.order if k in self.shrunk]:
+            if self.halted:
+                return
+            self.simplify(key)
+
+    def simplify(self, key: tuple) -> None:
+        """Remove spare structure that Hypothesis keeps, since one choice
+        there moves the draws after it. Each base from `simpler_bases` is
+        tried with every transformed side the relation gives, and the
+        first case that still gives `key` is kept. This repeats until no
+        base gives `key`. Nothing is drawn from Hypothesis, so the result
+        depends on the shrunk case alone."""
+        case = self.shrunk[key].case
+        while True:
+            found = None
+            for base in simpler_bases(case.base):
+                for transformed in self.cases.apply.variants(case.relation, base):
+                    candidate = self.candidate(MergeCase(case.relation, base, transformed))
+                    if self.gives(key, candidate):
+                        found = candidate
+                        break
+                    if self.halted:
+                        return
+                if found is not None:
+                    break
+            if found is None:
+                return
+            self.shrunk[key] = found
+            self.keep_current(key, found)
+            case = found.case
+
+    def gives(self, key: tuple, candidate: MergeCandidate) -> bool:
+        evaluated = self.cache.get(candidate.text)
+        if evaluated is None:
+            evaluated = self.evaluate_one(self.cppnix, candidate)
+            if evaluated is None:
+                self.halted = True
+                return False
+            self.cache[candidate.text] = evaluated
+        if evaluated.outcome is Outcome.INTERNAL_ERROR:
+            self.internal = (candidate, evaluated)
+            raise InternalError()
+        return key in self.finding_keys(candidate, evaluated)
 
     # Signatures and the cross-check.
 

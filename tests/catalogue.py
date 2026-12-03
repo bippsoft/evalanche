@@ -860,12 +860,7 @@ MERGE_ROWS = (
                 violated(
                     "permute",
                     "tally.firstKeys",
-                    (
-                        'tally.counts."" = 0;',
-                        "tally = lib.mkIf true {",
-                        "  counts = { };",
-                        "};",
-                    ),
+                    ('tally.counts."" = 0;', "tally.counts = { };"),
                 ),
             ),
             layout=(

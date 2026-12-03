@@ -153,10 +153,11 @@ With `--no-corpus` the replay step is skipped and every status is `new`.
 ### Kept current while shrinking
 
 The corpus is kept current while shrinking. The shrink pass stays one
-Hypothesis pass over every signature, so the shrink results are the same
-as without a corpus. Whenever shrinking finds a smaller example for a
-signature, the entry is saved as provisional, with `shrunk: false`, at most
-once a second per signature. A provisional save signs the example from the
+Hypothesis pass over every signature, followed for `merge` by the pass in
+[merge.md](merge.md) that removes spare structure, so the shrink results
+are the same as without a corpus. Whenever shrinking finds a smaller
+example for a signature, the entry is saved as provisional, with
+`shrunk: false`, at most once a second per signature. A provisional save signs the example from the
 primary evaluator's result, which the pass already has, and runs no other
 evaluator and no cross-check. When the pass ends, each final entry is
 saved with `shrunk: true`, the other evaluators' outcomes and the
