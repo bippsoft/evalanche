@@ -13,8 +13,9 @@ wrapped differently ([docs/merge.md](docs/merge.md)), and with the
 `differential` property, which evaluates every case under each evaluator
 and reports where they disagree ([docs/differential.md](docs/differential.md)).
 Known divergences between the evaluators are listed in
-[docs/divergences.md](docs/divergences.md). `replay` is not implemented yet
-and exits with code `2`.
+[docs/divergences.md](docs/divergences.md). Every failure is stored in a
+local corpus, `.evalanche/`, and `replay` evaluates the stored failures
+again to confirm a fix ([docs/corpus.md](docs/corpus.md)).
 
 The terms used across the project are defined in the [glossary](docs/glossary.md).
 The JSON that describes a target's options is documented in [docs/schema.md](docs/schema.md).

@@ -1666,22 +1666,18 @@ class MergeFuzzer(Fuzzer):
                 unique.append(failure)
         return unique
 
-    def unchecked(self) -> list[Failure]:
-        out = []
-        for key in self.order:
-            candidate = self.smallest[key]
-            cpp = self.cache[candidate.text]
-            detail = self.detail(key, candidate, cpp, None)
-            failure = Failure(
-                signature=self.signature(key, candidate, cpp),
-                found_by=None,
-                examples=self.counts[key],
-                config=flatten(detail.reproduce),
-                cppnix=cpp.sides[0].evaluated,
-                lix=None,
-                shrunk=False,
-            )
-            failure.merge = detail
-            out.append(failure)
-        return out
-
+    def provisional(self, key: tuple, candidate: MergeCandidate) -> Failure:
+        cpp = self.cache[candidate.text]
+        detail = self.detail(key, candidate, cpp, None)
+        side = next((i for i, s in enumerate(detail.sides) if s.modules == detail.reproduce), 0)
+        failure = Failure(
+            signature=self.signature(key, candidate, cpp),
+            found_by=None,
+            examples=self.counts.get(key, 0),
+            config=flatten(detail.reproduce),
+            cppnix=cpp.sides[side].evaluated,
+            lix=None,
+            shrunk=False,
+        )
+        failure.merge = detail
+        return failure

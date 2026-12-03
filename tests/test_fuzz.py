@@ -47,7 +47,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["evalanche", "fuzz", *args],
+        ["evalanche", "fuzz", *([] if "--corpus" in args else ["--no-corpus"]), *args],
         cwd=cwd,
         capture_output=True,
         text=True,

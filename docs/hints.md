@@ -13,8 +13,7 @@ that evaluates to an attrset of the same shape. The sources merge in order,
 the target first and the files in the order given. A later source wins per
 key of `options` and `types`, `expect` entries add up, and the last `python`
 file wins. `--no-hints` drops the target's own hints, and `--hints` files
-still apply. Both flags exist on `fuzz` and `replay`, and `replay` is not
-built yet.
+still apply. Both flags exist on `fuzz` and `replay`.
 
 ```nix
 hints = {
@@ -190,5 +189,8 @@ never matched is listed under `unused expect`.
 - **Reproducer**: definitions stay concrete. The header gains a `hints` line,
   and a hint reference reaches `target.hints` through the `target` binding or
   imports its `--hints` file by canonical path.
-- **Corpus and replay**: neither is built, so the corpus fields and the replay
-  behaviour from #19 wait for #20.
+- **Corpus and replay**: a corpus entry records the `--hints` files by
+  canonical path, `--no-hints`, the source labels and the digest. `replay`
+  reads the recorded files again unless `--hints` is given, classifies with
+  the current hints, and prints a changed digest. A moved hints file is a
+  target error. See [corpus.md](corpus.md).

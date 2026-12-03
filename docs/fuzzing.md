@@ -157,9 +157,10 @@ the class alone.
 Every result is cached by its generated text. A case that Hypothesis replays
 never runs twice, and a replay always fails the same way. The shrink pass
 takes its random generator from the run seed too, so the same seed with
-`--max-examples` and no `--time-budget` gives the same signatures and the
-same shrunk examples. `--seed N` sets the seed, and without it the seed comes
-from `os.urandom`. The report prints it either way.
+`--max-examples`, no `--time-budget`, and the same corpus state or
+`--no-corpus` gives the same signatures and the same shrunk examples.
+`--seed N` sets the seed, and without it the seed comes from `os.urandom`.
+The report prints it either way.
 
 Each generated file is `target: { ... }: { _file = ...; config = ...; }`, and
 the evaluation applies it to the normalised target, so generated text is
@@ -352,7 +353,8 @@ divergence matches is counted under `known divergences` instead.
 
 The human report goes to stdout after the run, and progress goes to stderr.
 The header names the target, root, lib, evaluators, host, properties,
-`--option` overrides, limits, the budget, the jobs, the run and the seed.
+`--option` overrides, limits, the budget, the jobs, the run, the seed and
+the corpus directory, or `off` with `--no-corpus`.
 The budget line names its source, as in `budget      300 examples or 2m (target)`,
 and the jobs line names the reason, as in
 `jobs        4 (memory: 8.0 GiB available, heap cap 1 GiB)` or
@@ -372,12 +374,14 @@ divergences` when a case matched one, and a `known divergences` section
 after the blocks gives each id with its case count and the property that
 found it. The JSON report has the same in `divergences`.
 
-With no corpus yet (#20), each block prints its reproducer text in place of
-the `repro` path, indented by five spaces. The text can be pasted into a file
-as it is. `--json` prints one document with `format: 1`, which follows #14
+With a corpus, each block ends with a `repro` line naming the stored
+reproducer, as [corpus.md](corpus.md) describes. With `--no-corpus`, each
+block prints its reproducer text in place of the `repro` path, indented by
+five spaces. The text can be pasted into a file as it is. `--json` prints one document with `format: 1`, which follows #14
 and adds `options`, `limits`, `run.seed`, `run.outcomes`, `run.budget`,
 `run.jobs` and `shrunk` on each failure. `run.budget` holds `maxExamples`,
-`timeBudget` and `source`, and `run.jobs` holds `count` and `limitedBy`. `reproducer.file` is `null`.
+`timeBudget` and `source`, and `run.jobs` holds `count` and `limitedBy`. `reproducer.file` is the stored
+reproducer path, or `null` with `--no-corpus`.
 
 `run.outcomes` maps each evaluator to the number of results of each outcome
 class, for example `{"cppnix": {"success": 187, "expected-error": 13},

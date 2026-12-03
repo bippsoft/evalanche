@@ -1,8 +1,12 @@
 """The `fuzz` report, following #14.
 
 The human report goes to stdout after the run, and `--json` replaces it
-with one JSON document. With no corpus yet, each signature block prints its
-reproducer text where the corpus path will go.
+with one JSON document. With a corpus (#45), each signature block carries
+its status, `new` or `known`, and a `repro` line with the path of its
+stored reproducer, and the replayed entries of the target form a `known
+failures` group and the JSON `corpus` array. With `--no-corpus` each block
+prints its reproducer text, and the header of that text says that the
+fixture directory it names is removed when the run ends.
 
 A `merge` block (#18) heads with `merge.<relation>`, shows one `observed`
 line per side and lists each side's generated modules. Its JSON entry
@@ -85,6 +89,21 @@ class Context:
     exit: int
     hints: hints.HintSet | None = None
     covered: list[hints.Covered] = field(default_factory=list)
+    # The replay results of the target's corpus entries, or None with
+    # `--no-corpus`, and the corpus directory.
+    corpus: list | None = None
+    corpus_dir: str | None = None
+    # The time the corpus replay took before exploring.
+    replay_seconds: float = 0.0
+
+    def explored_nothing(self) -> bool:
+        """Whether the corpus replay left no time to explore."""
+        return (
+            self.corpus is not None
+            and len(self.corpus) > 0
+            and self.run.examples == 0
+            and self.run.stopped == "time-budget"
+        )
 
     @property
     def coverage(self) -> list[coverage.Entry]:
@@ -276,6 +295,7 @@ def reproducer_text(context: Context, failure: Failure) -> str:
         options=context.options,
         hints=hints_line(context),
         limits=context.limits,
+        fixture=fixture_line(context, failure),
     )
     if violated(failure):
         detail = failure.merge
@@ -301,6 +321,21 @@ def reproducer_text(context: Context, failure: Failure) -> str:
     return reproducer.render(
         header, context.loaded, [failure.config], context.assertions, throw=throw
     )
+
+
+def fixture_line(context: Context, failure: Failure) -> str | None:
+    """The header note of a reproducer that names the run's temporary
+    fixture directory, which only a run without a corpus prints."""
+    root = context.signer.fixture_root
+    if context.corpus is not None or root is None:
+        return None
+    if failure.merge is not None:
+        text = "".join(to_nix(m.config) for s in failure.merge.sides for m in s.modules)
+    else:
+        text = to_nix(failure.config)
+    if root not in text:
+        return None
+    return f"{root}, removed when the run ends"
 
 
 def hints_line(context: Context) -> str | None:
@@ -395,7 +430,10 @@ def human(context: Context) -> str:
         f"run         {run.examples} examples in {duration(run.seconds)}, "
         f"stopped by {context.stopped()}",
         f"seed        {run.seed}",
+        f"corpus      {corpus_line(context)}",
     ]
+    if context.explored_nothing():
+        lines.append("explored    nothing, the corpus replay used the whole time budget")
     if run.invalid.rate:
         lines.append(f"invalid     {invalid_line(run)}")
     lines += hint_lines(context)
@@ -415,6 +453,8 @@ def human(context: Context) -> str:
         lines.append(f"unused expect, {len(run.unused_expect)} {noun}")
         lines += [f"  {e.label()}  {e.source}" for e in run.unused_expect]
         lines.append("")
+
+    lines += known_lines(context)
 
     failures = run.failures
     crosses = sum(f.found_by is not None for f in failures)
@@ -439,10 +479,59 @@ def human(context: Context) -> str:
             noun = "case" if m.count == 1 else "cases"
             lines.append(f"  {m.id}  {m.count} {noun}, found by {m.found_by}")
         lines.append("")
-    if failures:
+    if failures or any(r.result in ("failing", "changed") for r in context.corpus or ()):
         lines.append("run a reproducer with the command on its `run` line")
     lines.append(f"exit {context.exit}")
     return "\n".join(lines) + "\n"
+
+
+def corpus_line(context: Context) -> str:
+    if context.corpus_dir is None:
+        return "off"
+    if not context.corpus:
+        return context.corpus_dir
+    replayed = sum(r.result != "not-replayed" for r in context.corpus)
+    return (
+        f"{context.corpus_dir}, replayed {replayed} of {len(context.corpus)} entries "
+        f"in {duration(context.replay_seconds)}"
+    )
+
+
+def known_lines(context: Context) -> list[str]:
+    """The `known failures` group: each replayed entry with its result."""
+    if not context.corpus:
+        return []
+    noun = "entry" if len(context.corpus) == 1 else "entries"
+    lines = [f"known failures, {len(context.corpus)} {noun}"]
+    for result in context.corpus:
+        lines += [f"  {line}" for line in result_lines(result)]
+    lines.append("")
+    return lines
+
+
+def result_lines(result) -> list[str]:
+    """One replay result. A `changed` result prints the stored and the new
+    components in full."""
+    id = result.display or result.entry.digest[:8]
+    text = f"{id}  {result.result:<8}  {result.summary()}"
+    if result.detail is not None:
+        text += f", now {result.detail}"
+    lines = [text]
+    if result.failure is not None and result.result == "changed":
+        pad = " " * (len(id) + 2)
+        new = result.new_display or result.failure.signature.id
+        lines.append(f"{pad}stored    {components_text(result.entry.signature)}")
+        lines.append(f"{pad}now       {new} {components_text(result.failure.signature)}")
+    return lines
+
+
+def components_text(signature) -> str:
+    """Every component of a signature as `name=value`."""
+    parts = []
+    for name, value in signature.components():
+        value = value.replace("\n", ", ") if name == "paths" else value
+        parts.append(f"{name}={value}")
+    return ", ".join(parts)
 
 
 def invalid_line(run: RunResult) -> str:
@@ -485,12 +574,17 @@ def block(context: Context, number: int, failure: Failure) -> list[str]:
 def tail(context: Context, failure: Failure) -> list[str]:
     """The examples, definitions and reproducer lines that end a block."""
     lines = []
+    if failure.status is not None:
+        lines.append(f"{BLOCK}status    {failure.status}")
     examples = str(failure.examples)
     if not failure.shrunk:
         examples += ", not fully shrunk"
     lines.append(f"{BLOCK}examples  {examples}")
     lines.append(f"{BLOCK}definitions")
     lines += [f"{BLOCK}  {line}" for line in definitions(failure)] or [f"{BLOCK}  none"]
+    if failure.repro is not None:
+        lines.append(f"{BLOCK}repro     {failure.repro}")
+        return lines
     lines.append(f"{BLOCK}reproducer")
     lines += [
         f"{BLOCK}  {line}" if line else "" for line in reproducer_text(context, failure).splitlines()
@@ -609,10 +703,12 @@ def to_json(context: Context) -> dict:
     run = context.run
     failures = []
     for failure in run.failures:
-        text = reproducer_text(context, failure)
+        text = failure.repro_text or reproducer_text(context, failure)
         failures.append(
             {
                 "id": failure.id,
+                "digest": failure.digest,
+                "status": failure.status,
                 "property": failure.signature.property,
                 "relation": failure.signature.relation,
                 "foundBy": failure.found_by,
@@ -630,7 +726,7 @@ def to_json(context: Context) -> dict:
                 },
                 "observed": json_observed(failure),
                 "sides": json_sides(failure),
-                "reproducer": {"file": None, "text": text},
+                "reproducer": {"file": failure.repro, "text": text},
             }
         )
     return {
@@ -665,9 +761,12 @@ def to_json(context: Context) -> dict:
             "jobs": context.jobs.to_json(),
             "invalid": run.invalid.to_json(),
             "outcomes": run.outcomes,
+            "replaySeconds": round(context.replay_seconds, 1),
+            "explored": not context.explored_nothing(),
         },
         "coverage": [entry.to_json() for entry in context.coverage],
         "hints": hints_json(context),
+        "corpus": None if context.corpus is None else [r.to_json() for r in context.corpus],
         "failures": failures,
         "divergences": [m.to_json() for m in run.divergences],
         "exit": context.exit,

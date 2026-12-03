@@ -196,7 +196,9 @@ with `file N` added where a split module keeps another module's `_file`.
 
 In `--json` each failure carries `relation`, `observed` as a list of
 `{ side, outcome, value, message }`, and `sides` as a list of
-`{ side, definitions, files }`, which the corpus (#45) replays.
+`{ side, definitions, files }`. A corpus entry stores the same sides with
+the exact value tree of each module, and replay evaluates both sides again
+([corpus.md](corpus.md)).
 `definitions` holds the base modules. A class signature recorded under
 `merge` has `relation` `null`.
 

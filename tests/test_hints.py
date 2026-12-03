@@ -33,7 +33,7 @@ BAD = HINTS / "bad"
 
 def evalanche(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["evalanche", "fuzz", *args],
+        ["evalanche", "fuzz", "--no-corpus", *args],
         cwd=FIXTURES,
         capture_output=True,
         text=True,

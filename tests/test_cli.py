@@ -25,6 +25,10 @@ EXAMPLES = "20"
 
 
 def evalanche(*args: str, cwd: Path = FIXTURES) -> subprocess.CompletedProcess:
+    # `fuzz` runs without a corpus here, since the fixtures are read-only in
+    # the build sandbox. `tests/test_corpus.py` covers the corpus.
+    if args[:1] == ("fuzz",) and "--corpus" not in args:
+        args = ("fuzz", "--no-corpus", *args[1:])
     return subprocess.run(
         ["evalanche", *args], cwd=cwd, capture_output=True, text=True, check=False
     )
@@ -459,11 +463,33 @@ def test_list_bad_target_is_a_target_error():
     assert "target error" in result.stderr
 
 
-@pytest.mark.parametrize("command", ["replay"])
-def test_unimplemented_commands(command):
-    result = evalanche(command)
+@pytest.mark.parametrize(
+    "flags",
+    [("--seed", "1"), ("--max-examples", "5"), ("--time-budget", "1"), ("--property", "merge")],
+)
+def test_replay_refuses_generation_flags(flags, tmp_path):
+    result = evalanche("replay", "--corpus", str(tmp_path), *flags)
     assert result.returncode == 2
-    assert f"not implemented: `{command}`" in result.stderr
+    assert f"usage error: `replay` takes no `{flags[0]}`" in result.stderr
+
+
+def test_replay_without_corpus_is_a_usage_error():
+    result = evalanche("replay", "--no-corpus")
+    assert result.returncode == 2
+    assert "usage error" in result.stderr
+
+
+def test_replay_of_an_empty_corpus(tmp_path):
+    result = evalanche("replay", "--corpus", str(tmp_path / "none"))
+    assert result.returncode == 0, result.stderr
+    assert "0 entries" in result.stdout
+    assert not (tmp_path / "none").exists()
+
+
+def test_replay_unknown_id_is_a_usage_error(tmp_path):
+    result = evalanche("replay", "--corpus", str(tmp_path), "deadbeef")
+    assert result.returncode == 2
+    assert "no corpus entry matches `deadbeef`" in result.stderr
 
 
 # Schema export.

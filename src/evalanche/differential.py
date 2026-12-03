@@ -236,10 +236,9 @@ class DifferentialFuzzer(Fuzzer):
                 out.append(failure)
         return out
 
-    def unchecked(self) -> list[Failure]:
-        out = []
-        for key in self.order:
-            failure = self.failure(key, self.smallest[key], False)
-            failure.examples = self.counts[key]
-            out.append(failure)
-        return out
+    def provisional(self, key, candidate: Candidate) -> Failure:
+        """Every evaluator already ran on a differential case, so the
+        provisional failure is the full one, unshrunk."""
+        failure = self.failure(key, candidate, False)
+        failure.examples = self.counts.get(key, 0)
+        return failure

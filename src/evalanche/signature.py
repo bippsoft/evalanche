@@ -24,9 +24,10 @@ that depend on the class.
   placeholder form and its type, as #17 decided. A candidate with several
   near misses signs with the first in path order.
 
-The id is the first 8 hex digits of sha256 over the scheme version and the
-components, each written `name=value` and joined by NUL bytes. It is a
-display handle only.
+The digest is sha256 over the scheme version and the components, each
+written `name=value` and joined by NUL bytes, and the id is its first 8 hex
+digits. The corpus (#20) names entries by the full digest and shows the
+shortest prefix of 8 or more digits that is unique within a target.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ from evalanche.strategies import HINTED, Analysis, Option
 from evalanche.values import Attrs, List, NearMiss, Value
 
 SCHEME = 2
+# Hex digits of a signature id, and the shortest display id.
+ID_LENGTH = 8
 
 VALID_INPUT = "valid-input"
 MERGE = "merge"
@@ -555,9 +558,43 @@ class Signature:
         return out
 
     @property
-    def id(self) -> str:
+    def digest(self) -> str:
+        """The full sha256 that names a corpus entry (#20)."""
         parts = [str(SCHEME)] + [f"{name}={value}" for name, value in self.components()]
-        return hashlib.sha256("\0".join(parts).encode()).hexdigest()[:8]
+        return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+    @property
+    def id(self) -> str:
+        return self.digest[:ID_LENGTH]
+
+    def stored(self) -> dict:
+        """Every field, as a corpus entry stores the components."""
+        return {
+            "property": self.property,
+            "relation": self.relation,
+            "outcome": self.outcome,
+            "grouping": self.grouping,
+            "message": self.message,
+            "option": self.option,
+            "position": self.position,
+            "paths": None if self.paths is None else list(self.paths),
+            "type": self.type,
+        }
+
+    @classmethod
+    def from_stored(cls, data: dict) -> Signature:
+        paths = data.get("paths")
+        return cls(
+            property=data["property"],
+            outcome=data["outcome"],
+            message=data.get("message"),
+            option=data.get("option"),
+            position=data.get("position"),
+            paths=None if paths is None else tuple(paths),
+            grouping=data.get("grouping"),
+            type=data.get("type"),
+            relation=data.get("relation"),
+        )
 
     def to_json(self) -> dict:
         return {
@@ -614,7 +651,9 @@ class Signer:
     def type_text(self, mark: Mark) -> str:
         """The type of a near miss as the report names it, its
         `description`, or its `name` when the description is null."""
-        node = self.placeholders.analysis.node(mark.type_id)
+        # A stored near miss can name a type the target no longer has.
+        nodes = self.placeholders.analysis.types
+        node = nodes[mark.type_id] if mark.type_id in nodes else {}
         return node.get("description") or node.get("name") or mark.type_id
 
     def invalid_key(self, mark: Mark) -> tuple:

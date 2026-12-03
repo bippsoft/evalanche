@@ -35,7 +35,7 @@ PORT = "16 bit unsigned integer; between 0 and 65535 (both inclusive)"
 
 def evalanche(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["evalanche", "fuzz", *args],
+        ["evalanche", "fuzz", "--no-corpus", *args],
         cwd=FIXTURES,
         capture_output=True,
         text=True,

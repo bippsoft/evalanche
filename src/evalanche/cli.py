@@ -3,6 +3,10 @@
 Exit codes: `0` when no failure was found, `1` when at least one failure
 signature was found, `2` for a usage error or a target error, and `3` when
 the target loads and `--strict` refuses an entry of the coverage list.
+
+`replay` exits `0` when every entry is `fixed` or `expected`, `1` when any
+entry is `failing` or `changed`, and `2` for a usage error or any
+`target-error`. It does not use `3`.
 """
 
 import argparse
@@ -20,6 +24,7 @@ from pathlib import Path
 from evalanche import (
     __version__,
     budget,
+    corpus,
     coverage,
     differential,
     fuzz,
@@ -27,6 +32,7 @@ from evalanche import (
     hints,
     merge,
     outcome,
+    replay,
     report,
     strategies,
     targets,
@@ -43,6 +49,7 @@ EXIT_STRICT = 3
 PROPERTIES = ("valid-input", "merge", "differential")
 
 DEFAULT_FINGERPRINT_DEPTH = 3
+GENERATION_FLAGS = ("--seed", "--max-examples", "--time-budget", "--property")
 SCHEMA_OUTPUT_LIMIT = 2**30
 
 
@@ -154,6 +161,40 @@ def parser() -> argparse.ArgumentParser:
         help="pass a Nix setting to both evaluators after the fixed settings, repeatable",
     )
 
+    corpus_flags = argparse.ArgumentParser(add_help=False)
+    corpus_choice = corpus_flags.add_mutually_exclusive_group()
+    corpus_choice.add_argument(
+        "--corpus",
+        metavar="DIR",
+        help=f"the corpus directory, `{corpus.DEFAULT_DIR}` in the working directory by default",
+    )
+    corpus_choice.add_argument(
+        "--no-corpus",
+        action="store_true",
+        help="neither read nor write the corpus in this run",
+    )
+
+    limit_flags = argparse.ArgumentParser(add_help=False)
+    limit_flags.add_argument(
+        "--jobs",
+        type=positive_int,
+        metavar="N",
+        help="evaluations to run at once, by default the CPU count limited by "
+        "60 percent of available memory divided by the heap cap",
+    )
+    limit_flags.add_argument(
+        "--eval-timeout",
+        type=positive_float,
+        metavar="SECONDS",
+        help="timeout of one evaluation, derived from the baseline by default",
+    )
+    limit_flags.add_argument(
+        "--heap",
+        type=heap_size,
+        metavar="SIZE",
+        help="heap cap of one evaluation, or `none`, derived from the baseline by default",
+    )
+
     run_flags = argparse.ArgumentParser(add_help=False)
     run_flags.add_argument(
         "--time-budget",
@@ -168,25 +209,6 @@ def parser() -> argparse.ArgumentParser:
         metavar="N",
         help="examples to generate, replaces the target budget, "
         f"{budget.DEFAULT_MAX_EXAMPLES} without either flag or a target budget",
-    )
-    run_flags.add_argument(
-        "--jobs",
-        type=positive_int,
-        metavar="N",
-        help="evaluations to run at once, by default the CPU count limited by "
-        "60 percent of available memory divided by the heap cap",
-    )
-    run_flags.add_argument(
-        "--eval-timeout",
-        type=positive_float,
-        metavar="SECONDS",
-        help="timeout of one evaluation, derived from the baseline by default",
-    )
-    run_flags.add_argument(
-        "--heap",
-        type=heap_size,
-        metavar="SIZE",
-        help="heap cap of one evaluation, or `none`, derived from the baseline by default",
     )
     run_flags.add_argument(
         "--rejection-threshold",
@@ -249,8 +271,10 @@ def parser() -> argparse.ArgumentParser:
             evaluator_flags,
             option_flag,
             run_flags,
+            limit_flags,
             hint_flags,
             schema_flags,
+            corpus_flags,
             json_flag,
         ],
         help="fuzz one target",
@@ -283,11 +307,33 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="exit before the first evaluation when the coverage list has an entry",
     )
-    commands.add_parser(
+    replay_parser = commands.add_parser(
         "replay",
-        parents=[evaluator_flags, option_flag, run_flags, hint_flags, json_flag],
+        parents=[evaluator_flags, option_flag, limit_flags, hint_flags, corpus_flags, json_flag],
         help="replay recorded failures",
     )
+    replay_parser.add_argument(
+        "ids", nargs="*", metavar="ID", help="display id prefixes, every entry by default"
+    )
+    replay_parser.add_argument(
+        "--target",
+        action="append",
+        default=[],
+        metavar="TARGET",
+        help="replay only this target, FLAKEREF#name, a target name with -f, "
+        "or a module path, repeatable for path shorthand",
+    )
+    replay_parser.add_argument(
+        "-f", "--file", metavar="FILE", help="read the --target name from a target file"
+    )
+    replay_parser.add_argument(
+        "--retire",
+        action="store_true",
+        help="delete the entries whose result is fixed, expected or changed",
+    )
+    # Nothing is generated, so these `fuzz` flags are usage errors.
+    for flag in GENERATION_FLAGS:
+        replay_parser.add_argument(flag, nargs="?", const=True, help=argparse.SUPPRESS)
     list_parser = commands.add_parser(
         "list", parents=[evaluator_flags, json_flag], help="list the targets"
     )
@@ -412,6 +458,8 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         )
     print(f"baseline evaluation passed\n{baseline.describe()}", file=sys.stderr)
     run_budget = budget.run_budget(args.max_examples, args.time_budget, loaded.budget)
+    # The budget runs from the end of the baseline, so the corpus replay
+    # counts against it.
     deadline = (
         None if run_budget.time_budget is None else time.monotonic() + run_budget.time_budget
     )
@@ -439,6 +487,101 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     print(f"budget: {run_budget.describe()}", file=sys.stderr)
     print(f"jobs: {jobs.describe()}", file=sys.stderr)
     run_seed = args.seed if args.seed is not None else fuzz.new_seed()
+    versions = {e.name: report.version_number(e.version()) for e in chosen}
+    assertions = any(o["path"] == ["assertions"] for o in schema["options"])
+    store = None if args.no_corpus else corpus.Corpus.at(args.corpus)
+    key = corpus.target_key(target)
+
+    def context(run: fuzz.RunResult, signer, code: int, results=None) -> report.Context:
+        return report.Context(
+            loaded=loaded,
+            versions=versions,
+            properties=properties,
+            options=options,
+            limits=limits,
+            entries=entries,
+            run=run,
+            signer=signer,
+            budget=run_budget,
+            jobs=jobs,
+            assertions=assertions,
+            exit=code,
+            hints=None if table is None else hint_set,
+            covered=covered,
+            corpus=None if store is None else (results or []),
+            corpus_dir=None if store is None else str(store.root),
+            replay_seconds=replay_seconds,
+        )
+
+    empty = fuzz.RunResult(0, 0.0, "", [], [], run_seed)
+    signers: list = []
+    recorder = None
+    if store is not None:
+        recorder = replay.Recorder(
+            corpus=store,
+            key=key,
+            target=corpus.target_json(target),
+            options=options,
+            hints=replay.hints_record(hint_paths(args.hints), args.no_hints, None if table is None else hint_set),
+            command="fuzz",
+            seed=run_seed,
+            roots=(),
+            context=lambda: context(empty, signers[0], EXIT_OK),
+            placeholders=None,
+            evaluators=chosen,
+        )
+
+    # The target's corpus entries replay before exploring.
+    results: list[replay.Result] = []
+    replay_seconds = 0.0
+    known: dict[str, dict[tuple, fuzz.Failure]] = {}
+    stored = store.read(key) if store is not None else None
+    if stored is not None and stored.entries:
+        noun = "entry" if len(stored.entries) == 1 else "entries"
+        print(f"corpus: replaying {len(stored.entries)} {noun} of {key}", file=sys.stderr)
+        replayer = replay.Replayer(
+            loaded,
+            schema,
+            all_entries,
+            chosen,
+            fuzz.Settings(
+                limits=limits, options=options, jobs=jobs.count, seed=run_seed, deadline=deadline
+            ),
+            stores=stores,
+            workdir=workdir,
+            table=table,
+            fixture=store.fixture(),
+        )
+        start = time.monotonic()
+        for entry in replay.replay_order(stored.entries):
+            if replayer.expired or (deadline is not None and time.monotonic() >= deadline):
+                results.append(replay.Result(entry, replay.NOT_REPLAYED))
+                continue
+            try:
+                result = replayer.replay(entry)
+            except fuzz.InternalError:
+                return internal_error(next(f for f in replayer.fuzzers.values() if f.internal))
+            results.append(result)
+            kind = entry.found_by or entry.signature.property
+            known.setdefault(kind, {}).update(result.known)
+            print(f"corpus: {result.result} {entry.digest[:8]}", file=sys.stderr)
+            if result.result in (replay.FAILING, replay.CHANGED):
+                fuzzer = next(iter(replayer.fuzzers.values()))
+                signers.append(fuzzer.signer)
+                use_recorder(recorder, fuzzer)
+                write(recorder, result.failure)
+        replayed = sum(r.result != replay.NOT_REPLAYED for r in results)
+        replay_seconds = time.monotonic() - start
+        print(
+            f"corpus: replayed {replayed} of {len(results)} in {replay_seconds:.1f} s",
+            file=sys.stderr,
+        )
+    before = {e.digest for e in stored.entries} if stored is not None else set()
+    before |= {r.failure.digest for r in results if r.result == replay.CHANGED}
+    # Entries the deadline cut. A signature exploring finds with one of
+    # these digests is known and is not shrunk again.
+    unreplayed = {r.digest for r in results if r.result == replay.NOT_REPLAYED}
+
     runs = []
     fuzzer = None
     for number, name in enumerate(loops):
@@ -456,58 +599,374 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
             seed=run_seed,
             invalid=fuzz.invalid_rate(name, args.invalid),
         )
+        common = dict(
+            stores=stores,
+            workdir=workdir,
+            table=table,
+            known=known.get(name),
+            unreplayed=unreplayed,
+        )
         if name == MERGE:
             fuzzer = merge.MergeFuzzer(
-                loaded,
-                schema,
-                all_entries,
-                chosen,
-                settings,
-                stores=stores,
-                workdir=workdir,
-                table=table,
-                relations=relations,
+                loaded, schema, all_entries, chosen, settings, relations=relations, **common
             )
         elif name == DIFFERENTIAL:
             fuzzer = differential.DifferentialFuzzer(
-                loaded, schema, all_entries, chosen, settings, stores=stores, workdir=workdir, table=table
+                loaded, schema, all_entries, chosen, settings, **common
             )
         else:
-            fuzzer = fuzz.Fuzzer(
-                loaded, schema, all_entries, chosen, settings, stores=stores, workdir=workdir, table=table
-            )
+            fuzzer = fuzz.Fuzzer(loaded, schema, all_entries, chosen, settings, **common)
+        signers.append(fuzzer.signer)
+        use_recorder(recorder, fuzzer)
+        if recorder is not None:
+            fuzzer.save = lambda key, failure, loop=name: keep_current(recorder, loop, key, failure)
         try:
             runs.append(fuzzer.execute())
         except fuzz.InternalError:
             return internal_error(fuzzer)
+        if fuzzer.saves:
+            noun = "save" if fuzzer.saves == 1 else "saves"
+            print(
+                f"corpus: {fuzzer.saves} provisional {noun} in {fuzzer.save_seconds:.3f} s",
+                file=sys.stderr,
+            )
+        if recorder is not None and runs[-1].stopped != "interrupted":
+            recorder.settle(f.digest for f in runs[-1].failures)
         if runs[-1].stopped == "interrupted":
             break
     run = fuzz.combine(runs)
-    if run.failures:
+    unique: dict[str, fuzz.Failure] = {}
+    for failure in run.failures:
+        unique.setdefault(failure.digest, failure)
+    run.failures = list(unique.values())
+    if run.failures or any(r.result in (replay.FAILING, replay.CHANGED) for r in results):
         code = EXIT_FAILURES
     elif args.strict and run.high_rejection:
         error("strict", f"{len(run.high_rejection)} high-rejection coverage entries")
         code = EXIT_STRICT
     else:
         code = EXIT_OK
-    context = report.Context(
-        loaded=loaded,
-        versions={e.name: report.version_number(e.version()) for e in chosen},
-        properties=properties,
-        options=options,
-        limits=limits,
-        entries=entries,
-        run=run,
-        signer=fuzzer.signer,
-        budget=run_budget,
-        jobs=jobs,
-        assertions=fuzzer.assertions,
-        exit=code,
-        hints=None if table is None else hint_set,
-        covered=covered,
-    )
-    sys.stdout.write(report.render(context, args.json))
+    for failure in run.failures:
+        failure.status = "known" if failure.digest in before else "new"
+    if store is not None:
+        for failure in run.failures:
+            write(recorder, failure)
+        name_ids(store, key, run.failures, results)
+    sys.stdout.write(report.render(context(run, fuzzer.signer, code, results), args.json))
     return code
+
+
+def hint_paths(files: list[str]) -> list[str]:
+    """The canonical paths of `--hints` files, as the corpus records them."""
+    return [harness.real_path(Path(f).expanduser().resolve()) for f in files]
+
+
+def use_recorder(recorder: replay.Recorder | None, fuzzer: fuzz.Fuzzer) -> None:
+    """Add a loop's fixture root to the roots that stored definitions
+    rewrite, and its placeholders for finding near misses."""
+    if recorder is None:
+        return
+    root = str(fuzzer.fixture.root)
+    if root not in recorder.roots:
+        recorder.roots = (*recorder.roots, root)
+    if recorder.placeholders is None:
+        recorder.placeholders = fuzzer.placeholders
+
+
+def keep_current(recorder: replay.Recorder, loop: str, key: tuple, failure: fuzz.Failure) -> None:
+    try:
+        recorder.keep_current(loop, key, failure)
+    except (corpus.CorpusError, OSError) as exc:
+        print(f"evalanche: corpus: {exc}", file=sys.stderr)
+
+
+def write(recorder: replay.Recorder | None, failure: fuzz.Failure) -> None:
+    """Write one failure to the corpus. A refused definition is reported
+    and the failure keeps its inline reproducer."""
+    if recorder is None:
+        return
+    try:
+        recorder.write(failure)
+    except (corpus.CorpusError, OSError) as exc:
+        print(f"evalanche: corpus: {exc}", file=sys.stderr)
+
+
+def name_ids(store: corpus.Corpus, key: str, failures, results) -> None:
+    """Set the display ids, computed over the target directory as written."""
+    stored = store.read(key)
+    ids = stored.ids() if stored is not None else {}
+    by_id = {}
+    for failure in failures:
+        by_id[failure.signature.id] = failure
+        failure.display = ids.get(failure.digest)
+    for failure in failures:
+        if failure.cross is not None and failure.cross in by_id:
+            failure.cross = by_id[failure.cross].id
+    for result in results:
+        result.display = ids.get(result.digest, result.display)
+        if result.failure is not None:
+            result.new_display = ids.get(result.failure.digest)
+
+
+def run_replay(args: argparse.Namespace) -> int:
+    """`replay` in a run workdir, removed when the command ends."""
+    for flag in GENERATION_FLAGS:
+        if getattr(args, flag.removeprefix("--").replace("-", "_")) is not None:
+            raise targets.UsageError(f"`replay` takes no `{flag}`, since nothing is generated")
+    if args.no_corpus:
+        raise targets.UsageError("`replay` reads the corpus, so `--no-corpus` leaves nothing to replay")
+    if args.file is not None and not args.target:
+        raise targets.UsageError("`-f FILE` names the target file of `--target`")
+    store = corpus.Corpus.at(args.corpus)
+    selected = select_entries(store, args)
+    workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-replay-")))
+    try:
+        replayed = [
+            replay_target(args, store, directory, group, workdir / f"group-{n}")
+            for n, (directory, group) in enumerate(selected)
+        ]
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    results = [r for target in replayed for r in target["results"]]
+    if any(r.result == replay.TARGET_ERROR for r in results):
+        code = EXIT_ERROR
+    elif any(r.result in (replay.FAILING, replay.CHANGED) for r in results):
+        code = EXIT_FAILURES
+    else:
+        code = EXIT_OK
+    sys.stdout.write(replay_report(args, store, replayed, code))
+    return code
+
+
+def select_entries(store: corpus.Corpus, args: argparse.Namespace):
+    """The entries to replay, as (target directory, entries) for each run
+    configuration: the target, the options and the hint sources."""
+    directories = store.all()
+    if args.target:
+        # The identity, not the key, since the key's slug follows the name
+        # as typed.
+        wanted = corpus.identity(targets.from_arguments(args.target, args.file))
+        directories = [d for d in directories if d.target.get("identity") == wanted]
+    chosen: dict[str, list[corpus.Entry]] = {}
+    if args.ids:
+        for prefix in args.ids:
+            prefix = prefix.lower()
+            matches = [(d, e) for d in directories for e in d.entries if e.digest.startswith(prefix)]
+            if not matches:
+                raise targets.UsageError(f"no corpus entry matches `{prefix}`")
+            if len({d.key for d, _ in matches}) > 1:
+                listed = ", ".join(f"{d.key}/{d.ids()[e.digest]}" for d, e in matches)
+                raise targets.UsageError(f"`{prefix}` matches entries of several targets: {listed}")
+            for d, e in matches:
+                chosen.setdefault(d.key, [])
+                if e not in chosen[d.key]:
+                    chosen[d.key].append(e)
+    else:
+        chosen = {d.key: list(d.entries) for d in directories}
+    out = []
+    for directory in directories:
+        groups: dict[str, list[corpus.Entry]] = {}
+        for entry in chosen.get(directory.key, []):
+            config = json.dumps(
+                [run_options(args, entry), run_hints(args, entry)], sort_keys=True
+            )
+            groups.setdefault(config, []).append(entry)
+        out += [(directory, group) for group in groups.values()]
+    return out
+
+
+def run_options(args: argparse.Namespace, entry: corpus.Entry) -> tuple[tuple[str, str], ...]:
+    """`--option` replaces the stored option list."""
+    if args.option:
+        return user_options(args)
+    return tuple((o["name"], o["value"]) for o in entry.data.get("options") or [])
+
+
+def run_hints(args: argparse.Namespace, entry: corpus.Entry) -> tuple[list[str], bool]:
+    """`--hints` replaces the stored hint files, and `--no-hints` drops the
+    target's own hints as in `fuzz`."""
+    stored = entry.data.get("hints") or {}
+    files = list(args.hints) if args.hints else list(stored.get("files") or [])
+    no_hints = args.no_hints or (not args.hints and bool(stored.get("noHints")))
+    return files, no_hints
+
+
+def replay_target(args, store: corpus.Corpus, directory: corpus.TargetDir, entries, workdir: Path) -> dict:
+    """Replay the entries of one target under one run configuration. A
+    target that fails to load or fails its baseline gives every entry the
+    result `target-error`."""
+    workdir.mkdir(parents=True)
+    options = run_options(args, entries[0])
+    files, no_hints = run_hints(args, entries[0])
+    stored_ref = latest(entries, "ref")
+    stored_digest = (entries[0].data.get("hints") or {}).get("digest")
+    out = {
+        "key": directory.key,
+        "name": directory.target.get("name"),
+        "options": options,
+        "ref": {"stored": stored_ref, "now": None},
+        "hints": {"stored": stored_digest, "now": None},
+        "error": None,
+        "results": [],
+    }
+    chosen = evaluators(args)
+    cppnix = evaluator(args, CPPNIX.name)
+    try:
+        target = corpus.from_identity(directory.target["identity"])
+        loaded = targets.load(chosen[0], target)
+        out["ref"]["now"] = replay.locked_ref(loaded)
+        hint_set = hints.read(cppnix, loaded, files, no_hints, options)
+        schema = json.loads(export_schema(cppnix, loaded, DEFAULT_FINGERPRINT_DEPTH, options))
+        table = None
+        if not hint_set.empty or hint_set.python is not None:
+            table = hints.resolve(hint_set, schema, cppnix, loaded, options)
+            out["hints"]["now"] = hint_set.digest
+        stores = PrivateStores.create(workdir, chosen)
+        seed_stores(stores, chosen, loaded)
+        baseline = targets.baseline(chosen, loaded, stores, options)
+        if not baseline.ok:
+            raise targets.TargetError(
+                f"baseline evaluation of `{loaded.name}` failed\n{baseline.describe()}"
+            )
+    except (targets.TargetError, targets.UsageError, corpus.CorpusError) as exc:
+        out["error"] = str(exc)
+        out["results"] = [replay.Result(e, replay.TARGET_ERROR) for e in entries]
+        return out
+    all_entries = coverage.build(strategies.Analysis(schema))
+    limits = fuzz.derive_limits(baseline, args.eval_timeout, args.heap)
+    jobs = budget.default_jobs(args.jobs, limits.heap)
+    fixture = store.fixture()
+    replayer = replay.Replayer(
+        loaded,
+        schema,
+        all_entries,
+        chosen,
+        fuzz.Settings(limits=limits, options=options, jobs=jobs.count),
+        stores=stores,
+        workdir=workdir,
+        table=table,
+        fixture=fixture,
+    )
+    versions = {e.name: report.version_number(e.version()) for e in chosen}
+    run = fuzz.RunResult(0, 0.0, "", [], [], 0)
+
+    def context() -> report.Context:
+        return report.Context(
+            loaded=loaded,
+            versions=versions,
+            properties=[],
+            options=options,
+            limits=limits,
+            entries=all_entries,
+            run=run,
+            signer=replayer.signer,
+            budget=budget.run_budget(None, None, None),
+            jobs=jobs,
+            assertions=any(o["path"] == ["assertions"] for o in schema["options"]),
+            exit=EXIT_OK,
+            hints=None if table is None else hint_set,
+            corpus=[],
+            corpus_dir=str(store.root),
+        )
+
+    recorder = replay.Recorder(
+        corpus=store,
+        key=directory.key,
+        target=directory.target,
+        options=options,
+        hints=replay.hints_record(hint_paths(files), no_hints, None if table is None else hint_set),
+        command="replay",
+        seed=None,
+        roots=(str(fixture.root),),
+        context=context,
+        placeholders=None,
+        evaluators=chosen,
+    )
+    for entry in entries:
+        try:
+            result = replayer.replay(entry)
+        except fuzz.InternalError:
+            fuzzer = next(f for f in replayer.fuzzers.values() if f.internal)
+            candidate, evaluated = fuzzer.internal
+            message = report.raw_message(evaluated) or report.status(evaluated)
+            raise RuntimeError(
+                f"internal error: {evaluated.result.evaluator} blamed the generated module "
+                f"replaying {entry.digest[:8]}\n{message}\n\n{candidate.shown}"
+            ) from None
+        if recorder.placeholders is None:
+            recorder.placeholders = replayer.fuzzers[entry.found_by or entry.signature.property].placeholders
+        if result.result in (replay.FAILING, replay.CHANGED):
+            write(recorder, result.failure)
+        out["results"].append(result)
+    name_ids(store, directory.key, [], out["results"])
+    if args.retire:
+        retired = [r for r in out["results"] if r.result in replay.RETIRED]
+        store.retire(directory.key, directory.target, [r.digest for r in retired])
+        for result in retired:
+            result.retired = True
+    return out
+
+
+def latest(entries: list[corpus.Entry], name: str):
+    """A field of the newest `last` record among `entries`."""
+    records = sorted((e.data.get("last") or {} for e in entries), key=lambda r: r.get("time") or "")
+    return records[-1].get(name) if records else None
+
+
+def replay_report(args, store: corpus.Corpus, replayed: list[dict], code: int) -> str:
+    results = [r for target in replayed for r in target["results"]]
+    if args.json:
+        data = {
+            "format": report.FORMAT,
+            "evalanche": __version__,
+            "command": "replay",
+            "corpus": str(store.root),
+            "targets": [
+                {
+                    "key": t["key"],
+                    "name": t["name"],
+                    "options": [{"name": n, "value": v} for n, v in t["options"]],
+                    "ref": t["ref"],
+                    "hints": t["hints"],
+                    "error": t["error"],
+                    "entries": [r.to_json() for r in t["results"]],
+                }
+                for t in replayed
+            ],
+            "exit": code,
+        }
+        return json.dumps(data, indent=2) + "\n"
+    lines = [f"evalanche {__version__} replay", "", f"corpus      {store.root}", ""]
+    for target in replayed:
+        lines.append(f"target {target['name']} ({target['key']})")
+        ref = target["ref"]
+        if ref["stored"] is not None or ref["now"] is not None:
+            lines.append(f"  ref       stored {ref['stored'] or 'none'}")
+            lines.append(f"            now    {ref['now'] or 'none'}")
+        digests = target["hints"]
+        if target["error"] is None and digests["stored"] != digests["now"]:
+            lines.append(
+                f"  hints     digest changed from {short(digests['stored'])} to {short(digests['now'])}"
+            )
+        if target["error"] is not None:
+            lines += [f"  target error: {line}" for line in target["error"].splitlines()[:1]]
+            lines += [f"    {line}" for line in target["error"].splitlines()[1:]]
+        for result in target["results"]:
+            lines += [f"  {line}" for line in report.result_lines(result)]
+        lines.append("")
+    counts = {name: sum(r.result == name for r in results) for name in replay.RESULTS}
+    noun = "entry" if len(results) == 1 else "entries"
+    shown = ", ".join(f"{n} {name}" for name, n in counts.items() if n)
+    lines.append(f"{len(results)} {noun}" + (f": {shown}" if shown else ""))
+    retired = [r for r in results if r.retired]
+    if retired:
+        lines.append("retired " + ", ".join(r.display or r.digest[:8] for r in retired))
+    lines.append(f"exit {code}")
+    return "\n".join(lines) + "\n"
+
+
+def short(digest: str | None) -> str:
+    return "none" if digest is None else digest[:12]
 
 
 def seed_stores(stores: PrivateStores, chosen: tuple[Evaluator, ...], loaded: targets.LoadedTarget) -> None:
@@ -610,6 +1069,8 @@ def main(argv: list[str] | None = None) -> int:
             return run_fuzz(args)
         if args.command == "schema":
             return run_schema(args)
+        if args.command == "replay":
+            return run_replay(args)
         return not_implemented(f"`{args.command}`")
     except targets.UsageError as exc:
         return error("usage error", str(exc))

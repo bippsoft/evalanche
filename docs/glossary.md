@@ -12,6 +12,7 @@ selection arrive in M2.
 [c17]: https://github.com/bippsoft/evalanche/issues/17#issuecomment-7225931834
 [c18]: https://github.com/bippsoft/evalanche/issues/18#issuecomment-7246808096
 [c19]: https://github.com/bippsoft/evalanche/issues/19#issuecomment-7246832744
+[c20]: https://github.com/bippsoft/evalanche/issues/20#issuecomment-7247341040
 [c21]: https://github.com/bippsoft/evalanche/issues/21#issuecomment-7247335544
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c24]: https://github.com/bippsoft/evalanche/issues/24#issuecomment-7248290778
@@ -22,6 +23,7 @@ selection arrive in M2.
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 [i42]: https://github.com/bippsoft/evalanche/issues/42
+[i45]: https://github.com/bippsoft/evalanche/issues/45
 [i46]: https://github.com/bippsoft/evalanche/issues/46
 
 ## Adding field
@@ -118,6 +120,23 @@ A fixture path that exists and whose name is a valid store path name, which
 is `file`, `dir` and `dir/file`. Only these are drawn as path literals.
 Settled in [#24][c24].
 
+## Corpus
+
+The `.evalanche/corpus/` directory of stored failure signatures, keyed by
+target. `--corpus DIR` moves `.evalanche/` and `--no-corpus` turns it off.
+Settled in [#20][c20].
+
+## Corpus entry
+
+The `<digest>.json` file for one failure signature of one target, with its
+stored definitions and two observation records. Settled in [#20][c20].
+
+## Corpus fixture
+
+The `fixture/` directory of the corpus, with the layout of the run fixture,
+checked and rewritten on every write. Stored reproducers and replay point at
+it. Settled in [#24][c24].
+
 ## Coverage gap
 
 The expected outcome class `coverage-gap`, for an evaluation that fails because
@@ -163,6 +182,11 @@ Settled in [#21][c21].
 The property `differential`, the class of each evaluator group, the evaluator
 grouping and one evaluator's components, chosen by four rules. Settled in
 [#21][c21], with the grouping from [#46][i46].
+
+## Display id
+
+The shortest prefix of the signature digest, at least 8 hex digits, that is
+unique within a target's corpus directory. Settled in [#20][c20].
 
 ## Divergence probe
 
@@ -255,6 +279,11 @@ file, a subdirectory, a name with a space, and one path that does not exist.
 Settled in [#17][c17]. Every file holds the fixture content, as settled in
 [#24][c24].
 
+## Fixture placeholder
+
+`<fixture>` in stored definitions, replaced by the corpus fixture on replay.
+Settled in [#20][c20].
+
 ## Fuzz step timeout
 
 The step `timeout-minutes` on the `fuzz` build of a check job, twice the
@@ -344,6 +373,11 @@ An entry in `src/evalanche/divergences.nix`, documented in
 `docs/divergences.md`, for behaviour that differs between the pinned
 evaluators. Settled in [#21][c21].
 
+## Known failure
+
+A corpus entry of the target being fuzzed, replayed before exploration.
+Settled in [#20][c20].
+
 ## Lib patch
 
 An exact old line and new line applied to a copy of the pinned
@@ -419,6 +453,13 @@ The CppNix message with ANSI codes stripped and literals replaced by `<int>`,
 `<float>`, `<name>`, `<store-path>`, `<fixture>` and `<root>`. Settled in
 [#14][c14]. `<root>` replaces the target root, which lib prints in the
 definition list of a type check.
+
+## Observation record
+
+The `first` or `last` record of a corpus entry: the time, command, seed,
+versions, `lib`, host, locked ref, and one object per evaluator with its
+outcome, message and position. Settled in [#20][c20], with the evaluator
+list from [#45][i45].
 
 ## Option selection
 
@@ -505,6 +546,13 @@ A result that a property computes over one or more evaluations, which is
 `property-violated` or `invalid-accepted`. A verdict is not an outcome class.
 Settled in [#16][c16].
 
+## Provisional entry
+
+A corpus entry saved with `shrunk: false` while its signature is still
+shrinking, at most once a second per signature, from the primary
+evaluator's result alone. The final save replaces it. Settled in
+[#45][i45].
+
 ## Python hint
 
 A function in the hint set's Python file that takes a context and returns a
@@ -535,6 +583,12 @@ A hint field that replaces the derived strategy for a node and everything below
 it, which is `value`, `oneOf`, `range`, `python` or `define = "never"`. A hint
 holds at most one. Settled in [#19][c19].
 
+## Replay result
+
+`failing`, `fixed`, `expected`, `changed` or `target-error`, the outcome of
+replaying one corpus entry. Settled in [#20][c20]. `fuzz` adds
+`not-replayed` for an entry its deadline cut, as settled in [#45][i45].
+
 ## Reproducer
 
 The standalone Nix file for one signature, runnable with
@@ -549,6 +603,11 @@ under that class's own signature and is never a differential, since these
 classes measure cost. The evaluator is left out of the grouping. Settled in
 [#21][c21], with the grouping from [#46][i46].
 
+## Retire
+
+Delete a corpus entry with `replay --retire` after its result is `fixed`,
+`expected` or `changed`. Settled in [#20][c20].
+
 ## Row
 
 One entry of the built-in table, matched on `name`, `functor` and a
@@ -560,6 +619,11 @@ The limit that stops generation, a maximum example count, a time budget or
 both, from a flag, the target or the default of 1000 examples. With both
 limits set, the run stops at whichever it reaches first. Settled in
 [#30][c30].
+
+## Run seed
+
+The seed of the `random.Random` that makes the buffers, set with `--seed` or
+drawn from `os.urandom`. Settled in [#20][c20].
 
 ## Same outcome
 
@@ -578,15 +642,26 @@ The part of the human report that describes one signature. Settled in
 The named fields of a failure signature. The corpus stores them, and replay
 matches on them. Settled in [#14][c14].
 
+## Signature digest
+
+The full sha256 over the signature scheme and the signature components. It
+names the corpus entry files, and the signature id is a prefix of it.
+Settled in [#20][c20].
+
 ## Signature id
 
-The first 8 hex digits of sha256 over the signature scheme version and the
-signature components. It is a display handle only. Settled in [#14][c14].
+The first 8 hex digits of the signature digest. It is a display handle only,
+and the corpus shows the display id in its place. Settled in [#14][c14].
 
 ## Signature scheme
 
 The version number of the signature rules, hashed into every signature id.
 Settled in [#14][c14].
+
+## Signature status
+
+`new` or `known`, whether a signature found while exploring already had a
+corpus entry. Settled in [#20][c20].
 
 ## Store copy
 
@@ -647,6 +722,11 @@ in [#15][c15a].
 
 A trace frame whose canonical file lies under the target root and not under the
 lib root. Settled in [#14][c14] and revised in [#40][c40].
+
+## Target key
+
+The corpus directory name of a target, a slug of its name and 8 hex digits of
+sha256 over its canonical identity. Settled in [#20][c20].
 
 ## Target kind
 

@@ -284,7 +284,9 @@ class Row:
         **kw,
     ) -> Run:
         argv = self.argv(json=json, **kw)
-        argv[2:2] = extra
+        # Rows run without a corpus unless `extra` names one, so a row
+        # never replays what another row stored.
+        argv[2:2] = extra if "--corpus" in extra else ("--no-corpus", *extra)
         cwd = self.prepare(workdir)
         done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
         return Run(done.returncode, done.stdout, done.stderr)

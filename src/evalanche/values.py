@@ -571,3 +571,123 @@ def to_python(value: Value) -> Any:
         case NearMiss(inner, _):
             return to_python(inner)
     return value
+
+
+# The exact JSON form of a value tree, which the corpus (#45) stores beside
+# the Nix text so that replay rebuilds the tree, including near misses and
+# `_file` indexes that the text does not show.
+
+
+def tree_to_json(value: Value | Module) -> dict:
+    """A value tree as JSON data that `tree_from_json` reads back equal."""
+    match value:
+        case Null():
+            return {"node": "null"}
+        case Bool(v):
+            return {"node": "bool", "value": v}
+        case Int(v):
+            return {"node": "int", "value": v}
+        case Float(v):
+            return {"node": "float", "value": v}
+        case Str(v):
+            return {"node": "str", "value": v}
+        case PathLiteral(path):
+            return {"node": "path", "value": path}
+        case List(items):
+            return {"node": "list", "items": [tree_to_json(v) for v in items]}
+        case Attrs(items):
+            return {"node": "attrs", "items": [[k, tree_to_json(v)] for k, v in items]}
+        case Lambda(body, if_null):
+            return {
+                "node": "lambda",
+                "body": tree_to_json(body),
+                "ifNull": None if if_null is None else tree_to_json(if_null),
+            }
+        case StubDerivation(name, outputs, main_program, shell_path):
+            return {
+                "node": "derivation",
+                "name": name,
+                "outputs": list(outputs),
+                "mainProgram": main_program,
+                "shellPath": shell_path,
+            }
+        case HintRef(base, index):
+            return {"node": "hint", "base": base, "index": list(index)}
+        case NixText(text):
+            return {"node": "nix", "text": text}
+        case MkMerge(items):
+            return {"node": "mkMerge", "items": [tree_to_json(v) for v in items]}
+        case MkIf(condition, content):
+            return {"node": "mkIf", "condition": condition, "content": tree_to_json(content)}
+        case MkOverride(priority, content):
+            return {"node": "mkOverride", "priority": priority, "content": tree_to_json(content)}
+        case MkOrder(priority, content):
+            return {"node": "mkOrder", "priority": priority, "content": tree_to_json(content)}
+        case NearMiss(inner, type_id):
+            return {"node": "nearMiss", "value": tree_to_json(inner), "type": type_id}
+        case Module(file, config):
+            return {"node": "module", "file": file, "config": tree_to_json(config)}
+    raise TypeError(f"not a value tree node: {value!r}")
+
+
+def tree_from_json(data: dict) -> Any:
+    """The value tree of `tree_to_json` output."""
+    match data["node"]:
+        case "null":
+            return Null()
+        case "bool":
+            return Bool(bool(data["value"]))
+        case "int":
+            return Int(int(data["value"]))
+        case "float":
+            return Float(float(data["value"]))
+        case "str":
+            return Str(data["value"])
+        case "path":
+            return PathLiteral(data["value"])
+        case "list":
+            return List(tuple(tree_from_json(v) for v in data["items"]))
+        case "attrs":
+            return Attrs(tuple((k, tree_from_json(v)) for k, v in data["items"]))
+        case "lambda":
+            if_null = data.get("ifNull")
+            return Lambda(
+                tree_from_json(data["body"]), None if if_null is None else tree_from_json(if_null)
+            )
+        case "derivation":
+            return StubDerivation(
+                data["name"], tuple(data["outputs"]), data.get("mainProgram"), data.get("shellPath")
+            )
+        case "hint":
+            return HintRef(data["base"], tuple(data["index"]))
+        case "nix":
+            return NixText(data["text"])
+        case "mkMerge":
+            return MkMerge(tuple(tree_from_json(v) for v in data["items"]))
+        case "mkIf":
+            return MkIf(bool(data["condition"]), tree_from_json(data["content"]))
+        case "mkOverride":
+            return MkOverride(int(data["priority"]), tree_from_json(data["content"]))
+        case "mkOrder":
+            return MkOrder(int(data["priority"]), tree_from_json(data["content"]))
+        case "nearMiss":
+            return NearMiss(tree_from_json(data["value"]), data["type"])
+        case "module":
+            return Module(int(data["file"]), tree_from_json(data["config"]))
+    raise ValueError(f"unknown value tree node `{data['node']}`")
+
+
+def map_tree_text(data: Any, change) -> Any:
+    """`tree_to_json` output with `change` applied to the value of every
+    string and path literal, which is where generated values name the
+    fixture directory. It works on the JSON form, since a path literal
+    node holds only absolute paths and the stored form holds the
+    `<fixture>` placeholder."""
+    if isinstance(data, list):
+        return [map_tree_text(v, change) for v in data]
+    if not isinstance(data, dict):
+        return data
+    out = {k: map_tree_text(v, change) for k, v in data.items()}
+    if data.get("node") in ("str", "path"):
+        out["value"] = change(data["value"])
+    return out

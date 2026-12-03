@@ -151,6 +151,9 @@ class Header:
     # and the timeout and the output limit are recorded in the header.
     limits: harness.Limits | None = None
     output_limit: int = harness.DEFAULT_OUTPUT_LIMIT
+    # The temporary fixture directory the definitions name, without a
+    # corpus, and the note that it is removed.
+    fixture: str | None = None
 
     def limits_line(self) -> str | None:
         if self.limits is None:
@@ -180,6 +183,7 @@ def header_lines(header: Header) -> list[str]:
         f"# options   {options}",
         *([f"# hints     {header.hints}"] if header.hints is not None else []),
         *([f"# limits    {header.limits_line()}"] if header.limits is not None else []),
+        *([f"# fixture   {header.fixture}"] if header.fixture is not None else []),
         f"# run       {run_line(header.options, header.limits.heap if header.limits else None)}",
         f"# store     {STORE_NOTE}",
         f"# plain     {PLAIN}",

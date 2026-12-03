@@ -41,6 +41,7 @@ misses, so `invalid_rate` gives 0 for every other property (#18).
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import random
@@ -109,6 +110,8 @@ BUFFER_SIZE = 8192
 # Invalid draws allowed per drawn candidate before the run gives up.
 INVALID_LIMIT = 50
 PROGRESS_SECONDS = 10.0
+# The shortest time between two provisional corpus saves of one signature.
+PROVISIONAL_SECONDS = 1.0
 
 REFUSED = (Outcome.REJECTED, Outcome.EXPECTED_ERROR)
 CHECK_INPUTS = (["assertions"], ["warnings"])
@@ -218,10 +221,20 @@ class Failure:
     # known divergence its cross-check matched.
     cross: str | None = None
     divergence: str | None = None
+    # With a corpus (#45): `new` or `known`, the display id, and the path
+    # and text of the stored reproducer.
+    status: str | None = None
+    display: str | None = None
+    repro: str | None = None
+    repro_text: str | None = None
 
     @property
     def id(self) -> str:
-        return self.signature.id
+        return self.display or self.signature.id
+
+    @property
+    def digest(self) -> str:
+        return self.signature.digest
 
 
 @dataclass
@@ -324,6 +337,9 @@ class Fuzzer:
         workdir: Path,
         progress: Callable[[str], None] | None = None,
         table: hints.HintTable | None = None,
+        fixture: FixtureDir | None = None,
+        known: dict[tuple, Failure] | None = None,
+        unreplayed: set[str] | frozenset[str] = frozenset(),
     ):
         self.loaded = loaded
         self.stores = stores
@@ -346,7 +362,25 @@ class Fuzzer:
         # The loop's candidates and fixture live in a directory of their own
         # under the run workdir, which also holds the private stores.
         self.workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="loop-", dir=workdir)))
-        self.fixture = FixtureDir.create(self.workdir)
+        # Replay passes the corpus fixture, which stored definitions name.
+        self.fixture = fixture if fixture is not None else FixtureDir.create(self.workdir)
+        # Near misses are found in candidates in invalid mode, and always
+        # in replay, where a stored example can hold one.
+        self.marking = run.invalid > 0
+        # Shrink keys of known signatures whose corpus entry replayed as
+        # `failing`, with the replayed failure. They are not shrunk again.
+        self.known: dict[tuple, Failure] = dict(known or {})
+        self.known_seen: Counter[tuple] = Counter()
+        # Digests of corpus entries the deadline kept from replaying. A
+        # signature found with one of them joins `known` with the failure
+        # of the example that found it.
+        self.unreplayed = frozenset(unreplayed)
+        # Called with a shrink key and its provisional failure whenever
+        # shrinking finds a smaller example, to keep the corpus current.
+        self.save: Callable[[tuple, Failure], None] | None = None
+        self.saved_at: dict[tuple, float] = {}
+        self.saves = 0
+        self.save_seconds = 0.0
         self.store_dir = read_store_dir(self.cppnix)
         store_path = existing_store_path(self.store_dir, pinned_lib())
         # Nix decides which strings a `strMatching` pattern refuses, once
@@ -416,7 +450,7 @@ class Fuzzer:
             return known
         directory = self.workdir / "candidates" / str(len(self.candidates))
         (path,) = write_modules(directory, [config])
-        marks = self.placeholders.marks(config) if self.run.invalid else ()
+        marks = self.placeholders.marks(config) if self.marking else ()
         known = self.candidates[text] = Candidate(config, text, path, marks)
         return known
 
@@ -522,10 +556,13 @@ class Fuzzer:
             self.halted = True
             return
         key = self.finding(candidate, evaluated)
-        if key is None:
+        if key is None or key in self.known:
             return
         if self.mode == "shrink":
+            previous = self.shrunk.get(key)
             self.shrunk[key] = candidate
+            if previous is not candidate:
+                self.keep_current(key, candidate)
         _fail(self.signatures.cls(key), key)
 
     # Exploration.
@@ -586,7 +623,11 @@ class Fuzzer:
                     self.progress(f"fuzz: internal error at example {self.examples}")
                     raise InternalError()
                 key = self.finding(candidate, evaluated)
-                if key is not None:
+                if self.unreplayed and key is not None and key not in self.known:
+                    self.check_unreplayed(key, candidate)
+                if key in self.known:
+                    self.known_seen[key] += 1
+                elif key is not None:
                     self.found(buffer, candidate, evaluated, test, key)
             self.report_progress()
 
@@ -831,12 +872,16 @@ class Fuzzer:
                 stopped = "interrupted"
                 self.halted = True
             self.progress(f"fuzz: {self.examples} examples, stopped by {stopped}")
-            if stopped == "interrupted":
-                failures = self.unchecked()
-            else:
-                with without_local_constants():
-                    self.shrink(shrink)
-                failures = self.failures()
+            if stopped != "interrupted":
+                try:
+                    with without_local_constants():
+                        self.shrink(shrink)
+                except KeyboardInterrupt:
+                    stopped = "interrupted"
+                    self.halted = True
+                    self.progress("fuzz: shrinking interrupted")
+            failures = self.unchecked() if stopped == "interrupted" else self.failures()
+            failures += self.known_found()
         finally:
             shutil.rmtree(self.workdir, ignore_errors=True)
         return RunResult(
@@ -855,27 +900,95 @@ class Fuzzer:
             divergences=self.matched_divergences(),
         )
 
+    def check_unreplayed(self, key: tuple, candidate) -> None:
+        """Make a new shrink key known when its signature has a corpus
+        entry that was not replayed."""
+        if key in self.counts:
+            return
+        failure = self.provisional(key, candidate)
+        if failure.digest in self.unreplayed:
+            self.known[key] = failure
+
+    def known_found(self) -> list[Failure]:
+        """The replayed failure of each known signature that exploring
+        found again, with the examples that found it."""
+        return [
+            dataclasses.replace(self.known[key], examples=count)
+            for key, count in self.known_seen.items()
+        ]
+
+    # Replay of a stored example (#45).
+
+    def case_keys(self, candidate, evaluated) -> list[tuple]:
+        """Every shrink key one case gives, the first being `finding`."""
+        key = self.finding(candidate, evaluated)
+        findings = getattr(self, "findings", None)
+        if findings is not None:
+            return list(findings.get(candidate.text, []))
+        return [] if key is None else [key]
+
+    def replay_case(self, candidate) -> tuple[list[tuple[tuple, list[Failure]]], Any] | None:
+        """Evaluate one stored example as exploring does, and give each of
+        its shrink keys with the failures that key reports, cross-check
+        included, and the evaluated case. None when the budget is spent."""
+        evaluated = self.cache.get(candidate.text)
+        if evaluated is None:
+            evaluated = self.evaluate_one(self.cppnix, candidate)
+            if evaluated is None:
+                return None
+            self.cache[candidate.text] = evaluated
+        if evaluated.outcome is Outcome.INTERNAL_ERROR:
+            self.internal = (candidate, evaluated)
+            raise InternalError()
+        out = []
+        for key in self.case_keys(candidate, evaluated):
+            saved = (self.order, self.smallest, self.shrunk, self.counts)
+            self.order, self.smallest, self.shrunk = [key], {key: candidate}, {key: candidate}
+            self.counts = Counter({key: 1})
+            try:
+                out.append((key, self.failures()))
+            finally:
+                self.order, self.smallest, self.shrunk, self.counts = saved
+        return out, evaluated
+
     def unchecked(self) -> list[Failure]:
-        """The signatures of an interrupted run, unshrunk and without the
-        cross-check."""
+        """The signatures of an interrupted run, each with its smallest
+        example so far, unshrunk and without the cross-check."""
         out = []
         for key in self.order:
-            candidate = self.smallest[key]
-            cppnix = self.cache[candidate.text]
-            signature, mark = self.sign(candidate, cppnix)
-            out.append(
-                Failure(
-                    signature=signature,
-                    found_by=None,
-                    examples=self.counts[key],
-                    config=candidate.config,
-                    cppnix=cppnix,
-                    lix=None,
-                    shrunk=False,
-                    mark=mark,
-                )
-            )
+            failure = self.provisional(key, self.shrunk.get(key) or self.smallest[key])
+            failure.examples = self.counts[key]
+            out.append(failure)
         return out
+
+    def provisional(self, key: tuple, candidate) -> Failure:
+        """The failure of one shrink key from the primary evaluator's
+        result alone, marked unshrunk."""
+        cppnix = self.cache[candidate.text]
+        signature, mark = self.sign(candidate, cppnix)
+        return Failure(
+            signature=signature,
+            found_by=None,
+            examples=self.counts.get(key, 0),
+            config=candidate.config,
+            cppnix=cppnix,
+            lix=None,
+            shrunk=False,
+            mark=mark,
+        )
+
+    def keep_current(self, key: tuple, candidate) -> None:
+        """Save a signature whose smallest example changed while shrinking,
+        at most once per `PROVISIONAL_SECONDS` for each signature."""
+        if self.save is None:
+            return
+        start = time.monotonic()
+        if start - self.saved_at.get(key, -math.inf) < PROVISIONAL_SECONDS:
+            return
+        self.saved_at[key] = start
+        self.save(key, self.provisional(key, candidate))
+        self.saves += 1
+        self.save_seconds += time.monotonic() - start
 
 
 def combine(runs: list[RunResult]) -> RunResult:
