@@ -185,39 +185,82 @@ def relations(properties: Iterable[str]) -> tuple[str, ...]:
     return tuple(r for r in RELATIONS if r in chosen)
 
 
-def order_independent(analysis: Analysis, table, type_id: str) -> bool:
+def order_independent(
+    analysis: Analysis, table, type_id: str, path: tuple[str, ...] | None = None
+) -> bool:
     """Whether a type and every type nested in it merge to the same value
     in any definition order. A custom type counts only with a hint that
-    sets `orderIndependent`."""
-    return _order_blockers(analysis, table, type_id, frozenset()) == []
+    sets `orderIndependent`. `path` is the placeholder path of the node,
+    which lets a path hint set the flag, or None when it is unknown."""
+    return _order_blockers(analysis, table, type_id, path, True, frozenset()) == []
 
 
-def _order_blockers(analysis: Analysis, table, type_id: str, seen: frozenset) -> list[str] | None:
+@dataclass(frozen=True)
+class _Blocker:
+    """A custom type without `orderIndependent`. `path` is set when the
+    node is the outermost node at that placeholder path, where a path hint
+    can reach it, and `pinned` when such a hint sets the flag to false."""
+
+    type_id: str
+    path: tuple[str, ...] | None
+    pinned: bool
+
+
+def _order_blockers(
+    analysis: Analysis,
+    table,
+    type_id: str,
+    path: tuple[str, ...] | None,
+    fresh: bool,
+    seen: frozenset,
+) -> list[_Blocker] | None:
     """The custom types without `orderIndependent` in the subtree of
     `type_id`, or None when the subtree is order-dependent for another
-    reason, which no hint changes. An empty list means order-independent."""
+    reason, which no hint changes. An empty list means order-independent.
+    `fresh` says the node is the outermost one at `path`, which is the
+    node a path hint applies to."""
     if type_id in seen:
         return []
     kind = analysis.kinds[type_id]
     if kind == HINTED or isinstance(kind, Gap):
-        if table is not None and table.order_independent(type_id):
+        at = path if fresh else None
+        if table is not None and table.order_flag(type_id, at):
             return []
         base = analysis.base_kinds[type_id]
-        custom = isinstance(base, Gap) and base.reason == UNKNOWN_TYPE
-        return [type_id] if custom else None
+        if not (isinstance(base, Gap) and base.reason == UNKNOWN_TYPE):
+            return None
+        pinned = table is not None and table.path_order(at) is False
+        return [_Blocker(type_id, at, pinned)]
     if isinstance(kind, Constraint):
         return None if isinstance(kind.strategy, NonEmptyList) else []
     if kind in OI_LEAVES:
         return []
     if kind in OI_CONTAINERS:
-        out: list[str] = []
-        for c in analysis.children(type_id):
-            found = _order_blockers(analysis, table, c, seen | {type_id})
+        out: list[_Blocker] = []
+        for child, below, step in _order_children(analysis, type_id, path):
+            found = _order_blockers(analysis, table, child, below, step, seen | {type_id})
             if found is None:
                 return None
-            out += [i for i in found if i not in out]
+            out += [b for b in found if b not in out]
         return out
     return None
+
+
+def _order_children(analysis: Analysis, type_id: str, path: tuple[str, ...] | None):
+    """Each node under a container with its placeholder path and whether
+    it is the outermost node there, following the hint resolver: an
+    `attrsOf` element adds the placeholder, a submodule or `attrTag`
+    option adds its path, and the other edges keep the path."""
+    kind = analysis.kinds[type_id]
+    node = analysis.node(type_id)
+    for edge, child in (node.get("nested") or {}).items():
+        if kind in ("attrsOf", "lazyAttrsOf") and edge == "elemType":
+            placeholder = (node.get("payload") or {}).get("placeholder") or "name"
+            yield child, None if path is None else (*path, f"<{placeholder}>"), True
+        else:
+            yield child, path, False
+    for o in analysis.sub_options(type_id):
+        yield o.type, None if path is None else (*path, *o.path), True
 
 
 def order_unknown(analysis: Analysis, table) -> list[coverage.Entry]:
@@ -225,13 +268,16 @@ def order_unknown(analysis: Analysis, table) -> list[coverage.Entry]:
     `permute` from moving the option. An option whose subtree is
     order-dependent for another reason gets none, since no hint would let
     `permute` move it. The root freeform type counts as an option at the
-    root, as in `coverage.build`."""
+    root, as in `coverage.build`. The note names the type hint and, where
+    the type is the outermost node at its path, the path hint."""
     roots = [(o.path, o.type) for o in analysis.options if not o.read_only]
     if analysis.freeform is not None:
         roots.append(((), analysis.freeform))
     entries = []
     for path, type_id in roots:
-        for custom in _order_blockers(analysis, table, type_id, frozenset()) or ():
+        found = _order_blockers(analysis, table, type_id, path, bool(path), frozenset()) or ()
+        for custom in dict.fromkeys(b.type_id for b in found):
+            mine = [b for b in found if b.type_id == custom]
             node = analysis.node(custom)
             entries.append(
                 coverage.Entry(
@@ -241,11 +287,32 @@ def order_unknown(analysis: Analysis, table) -> list[coverage.Entry]:
                     description=node.get("description"),
                     reason=coverage.ORDER_UNKNOWN,
                     consequence=coverage.NOT_PERMUTED,
-                    note=f"types.{_hint_key(analysis, custom)}.orderIndependent = true",
+                    note=_order_note(analysis, custom, mine),
                     type_id=custom,
                 )
             )
     return entries
+
+
+def _order_note(analysis: Analysis, type_id: str, blockers: list[_Blocker]) -> str | None:
+    """The hints that turn `permute` on for one custom type in one option.
+    The type hint is left out when a path hint pins the flag to false at
+    one of its positions, since the path hint wins there. The path form
+    is offered only when every position has a path. None when neither
+    form alone is enough."""
+    paths = [b.path for b in blockers]
+    forms = []
+    if not any(b.pinned for b in blockers):
+        forms.append(f"types.{_hint_key(analysis, type_id)}.orderIndependent = true")
+    if all(p is not None for p in paths):
+        keys = [_nix_key(coverage.show_path(p)) for p in paths]
+        forms.append(" and ".join(f"options.{k}.orderIndependent = true" for k in keys))
+    return " or ".join(forms) or None
+
+
+def _nix_key(text: str) -> str:
+    """A string as a quoted Nix attribute name."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("${", "\\${") + '"'
 
 
 def _hint_key(analysis: Analysis, type_id: str) -> str:
@@ -1075,7 +1142,7 @@ class _Sites:
         analysis = self.shape.analysis
         for index, module in enumerate(modules):
             for rel, type_id in self._plain_bindings(context, module.config, ()):
-                if order_independent(analysis, self.table, type_id):
+                if order_independent(analysis, self.table, type_id, self._hint_path(rel)):
                     out.append(_Site(index, rel))
         return out
 
@@ -1089,6 +1156,15 @@ class _Sites:
                 yield rel, info.type
             elif kind == FREEFORM:
                 yield rel, info
+
+    def _hint_path(self, rel: tuple[str, ...]) -> tuple[str, ...]:
+        """The placeholder path of a top-level binding: the option path,
+        or the freeform placeholder for a freeform key."""
+        if rel in self.shape.context(None).options:
+            return rel
+        freeform = self.shape.analysis.freeform
+        payload = self.shape.analysis.node(freeform).get("payload") or {}
+        return (f"<{payload.get('placeholder') or 'name'}>",)
 
     # `split-merge`: `mkMerge` nodes reached without a wrapper or a list.
 

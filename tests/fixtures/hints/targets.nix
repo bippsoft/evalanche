@@ -73,6 +73,46 @@ in
     };
   };
 
+  # `orderIndependent` set only by path hints.
+  order-path = {
+    modules = [ ./order.nix ];
+    hints.options = {
+      "order.single" = {
+        oneOf = [
+          1
+          3
+        ];
+        orderIndependent = true;
+      };
+      "order.named.<name>" = {
+        oneOf = [
+          1
+          3
+        ];
+        orderIndependent = true;
+      };
+    };
+  };
+
+  # A path hint that sets `orderIndependent = false` over a type hint that
+  # sets it.
+  order-pinned = {
+    modules = [ ./order.nix ];
+    hints = {
+      options."order.single" = {
+        oneOf = [ 1 ];
+        orderIndependent = false;
+      };
+      types.odd = {
+        oneOf = [
+          1
+          3
+        ];
+        orderIndependent = true;
+      };
+    };
+  };
+
   # The only failure is the throw that the `expect` entry silences.
   expect = {
     modules = [ ./expect.nix ];

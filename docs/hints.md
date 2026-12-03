@@ -99,8 +99,16 @@ node at the path.
 
 A replacing field owns its node and everything below it, so a type with a
 replacing type hint gets a value even when the generator does not know it.
-`HintTable.order_independent` exposes the flag for the `merge` property in
-#42.
+
+`orderIndependent` goes on a type hint or on a path hint. A type hint sets it
+for every node it matches. A path hint sets it for the outermost node of its
+path only, which must be the custom type itself, and it needs a replacing
+field. `options."order.single" = { oneOf = [ 1 3 ]; orderIndependent = true; }`
+lets `merge.permute` move `order.single` and leaves every other use of the
+type order-dependent. The flag follows the usual precedence, path over id
+over name, so `orderIndependent = false` on a path hint holds at that path
+against a type hint that sets it. `HintTable.order_flag` reads the flag for
+the `merge` property, and `docs/merge.md` describes its use.
 
 In invalid mode a `range` hint draws `lo-1` and `hi+1` as its near misses,
 or the next float outside each bound for a float range, as the built-in
@@ -128,6 +136,11 @@ hints present the schema is exported before the baseline as well.
   skipped, since the text reads module arguments.
 - `orderIndependent` on a standard `lib.types` type. Only a node the generator
   reports as `unknown-type` counts as custom.
+- `orderIndependent` on a path hint without a replacing field.
+- `orderIndependent` on a path hint at an attrset of options. Such an
+  attrset can hold standard options whose merge order lib fixes, so the error
+  names the two forms that apply: a type hint,
+  `types.<name>.orderIndependent = true`, and a path hint at the option itself.
 - `define` on anything other than an option, or `define = "always"` on a
   `readOnly` option.
 - `keys` on a node without an attrset or freeform, or `size` on a node without

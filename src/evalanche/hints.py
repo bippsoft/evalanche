@@ -865,9 +865,18 @@ class HintTable:
         such a hint counts as order-dependent."""
         return self._order_independent.get(type_id, False)
 
-    def order_independent_path(self, path: str) -> bool:
-        hint = self.hints.paths.get(path)
-        return hint is not None and hint.order_independent
+    def path_order(self, path: tuple[str, ...] | None) -> bool | None:
+        """The `orderIndependent` value of the path hint at `path`, or None
+        when no path hint there sets it."""
+        hint = self.path_hint(path)
+        return None if hint is None else hint.fields.get(ORDER_INDEPENDENT)
+
+    def order_flag(self, type_id: str, path: tuple[str, ...] | None) -> bool | None:
+        """The `orderIndependent` value for the custom node `type_id` as the
+        outermost node at `path`: the path hint first, then the type hints
+        with an id hint over a name hint. None when no hint sets it."""
+        flag = self.path_order(path)
+        return flag if flag is not None else self._order_independent.get(type_id)
 
 
 def standard(analysis: Analysis, type_id: str) -> bool:
@@ -1015,7 +1024,17 @@ def resolve(
 
 
 def _group_check(hint: Hint, pos: Group, analysis: Analysis) -> None:
-    allowed = {VALUE, ONE_OF, PYTHON, ORDER_INDEPENDENT}
+    if ORDER_INDEPENDENT in hint.fields:
+        # A group can hold standard options whose merge order lib fixes, so
+        # the flag goes on the type or on one option instead.
+        inside = [o.path[len(pos.rel) :] for o in pos.options if o.path[: len(pos.rel)] == pos.rel]
+        example = coverage.show_path((*parse_option(hint.key), *inside[0])) if inside else "<option>"
+        raise HintError(
+            f"{hint.name()}: `orderIndependent` does not apply to an attrset of options. "
+            "Set it on a type hint, `types.<name>.orderIndependent = true`, or on a path "
+            f'hint with a replacing field at the option itself, such as `options."{example}"`'
+        )
+    allowed = {VALUE, ONE_OF, PYTHON}
     if not pos.rel and pos.freeform is not None:
         allowed.add(KEYS)
     extra = [n for n in hint.fields if n not in allowed]

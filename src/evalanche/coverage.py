@@ -20,7 +20,7 @@ Reasons:
   too often, added by the run.
 - `order-unknown`: a custom type without `orderIndependent` that alone
   keeps `merge.permute` from moving an option, added by `merge.order_unknown`
-  when the run selects `permute`. The note holds the hint that turns
+  when the run selects `permute`. The note holds the hints that turn
   `permute` on for it.
 
 Consequences:

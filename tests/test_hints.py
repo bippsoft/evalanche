@@ -16,12 +16,12 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, Phase, given, settings
 
-from evalanche import cli, harness, hints, targets
+from evalanche import cli, harness, hints, merge, targets
 from evalanche.evaluators import CPPNIX, EVALUATORS
 from evalanche.fixture import FixtureDir
 from evalanche.outcome import error_text
-from evalanche.strategies import Generator
-from evalanche.values import Attrs, Bool, HintRef, Int, List, NixText, Str, Value
+from evalanche.strategies import Analysis, Generator
+from evalanche.values import Attrs, Bool, HintRef, Int, List, Module, NixText, Str, Value
 
 import reproduce
 
@@ -221,6 +221,52 @@ def test_order_independent_is_exposed(greeter):
     assert not table.order_independent(flag)
 
 
+def resolved(name: str):
+    loaded = targets.load(CPPNIX, targets.from_file(str(TARGETS), name))
+    hint_set = hints.read(CPPNIX, loaded, [], False)
+    schema = json.loads(cli.export_schema(CPPNIX, loaded, cli.DEFAULT_FINGERPRINT_DEPTH))
+    return Analysis(schema), hints.resolve(hint_set, schema, CPPNIX, loaded)
+
+
+def order_sites(analysis, table) -> list[tuple[str, ...]]:
+    """The bindings `permute` may move in two modules of `order.nix`."""
+    base = (
+        Module(0, Attrs((("order", Attrs((("single", Int(1)), ("maybe", Int(1))))),))),
+        Module(1, Attrs((("order", Attrs((("named", Attrs((("a", Int(1)),))),))),))),
+    )
+    relations = merge.Relations(merge.Shape(analysis), table)
+    return [s.steps for s in relations.sites.movable(base)]
+
+
+def test_path_hint_order_independent_lets_permute_move_the_option():
+    analysis, table = resolved("order-path")
+    assert order_sites(analysis, table) == [("order", "single"), ("order", "named")]
+    # Only `maybe` is left, where `nullOr` is the outermost node and the
+    # path hint cannot reach `odd`.
+    entries = merge.order_unknown(analysis, table)
+    assert [(e.path, e.note) for e in entries] == [
+        ("order.maybe", "types.odd.orderIndependent = true"),
+    ]
+    # Without hints, both path forms are offered next to the type form.
+    bare = {e.path: e.note for e in merge.order_unknown(analysis, None)}
+    assert bare["order.named"] == (
+        "types.odd.orderIndependent = true"
+        ' or options."order.named.<name>".orderIndependent = true'
+    )
+    assert bare["order.single"] == (
+        'types.odd.orderIndependent = true or options."order.single".orderIndependent = true'
+    )
+
+
+def test_path_hint_order_independent_wins_over_the_type_hint():
+    analysis, table = resolved("order-pinned")
+    assert order_sites(analysis, table) == [("order", "maybe"), ("order", "named")]
+    entries = merge.order_unknown(analysis, table)
+    assert [(e.path, e.note) for e in entries] == [
+        ("order.single", 'options."order.single".orderIndependent = true'),
+    ]
+
+
 def test_hint_reference_prints_as_an_index():
     ref = HintRef("target.hints", ("options", "a.b", "oneOf", 1))
     from evalanche.values import to_nix
@@ -338,6 +384,12 @@ LOAD_ERRORS = {
     "unknown-field.nix": "unknown field `ranges`",
     "failing-literal.nix": "the literal `70000` fails the check of the type",
     "standard-order.nix": "`orderIndependent` on the standard type `str-",
+    "group-order.nix": (
+        "path hint `services.pair` from {file}: `orderIndependent` does not apply to an "
+        "attrset of options. Set it on a type hint, `types.<name>.orderIndependent = true`, "
+        "or on a path hint with a replacing field at the option itself, such as "
+        '`options."services.pair.enable"`'
+    ),
     "read-only.nix": '`define = "always"` on a read-only option',
     "missing-python.nix": "defines no function `nope`",
     "not-attrset.nix": "hints of `{file}`: expected an attrset, got a list",

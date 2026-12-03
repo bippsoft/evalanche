@@ -235,10 +235,16 @@ consequence is `only values without it are generated`. A deferred module gets
 An `order-unknown` entry comes from `merge.order_unknown`, which walks each
 option's type subtree as `merge.permute` does. It names one custom type
 without `orderIndependent`, and its consequence is
-`merge.permute does not move it`. The line ends with the hint that turns
-`permute` on for that type, such as `hint types.odd.orderIndependent = true`,
-and the JSON report carries the hint as the entry's `note`. The hint key is
-the type's name when every node of that name is custom, and its id otherwise.
+`merge.permute does not move it`. The line ends with the hints that turn
+`permute` on for that type in that option, and the JSON report carries them
+as the entry's `note`:
+`hint types.odd.orderIndependent = true or options."order.single".orderIndependent = true`.
+The type hint key is the type's name when every node of that name is custom,
+and its id otherwise. The path form is offered when the type is the
+outermost node at each of its paths in the option, and names every such
+path, joined by `and`. Under `nullOr` it is not, and only the type form is
+offered. The type form is left out when a path hint pins `orderIndependent`
+to `false` at one of those paths, since the path hint wins there.
 An option whose subtree is order-dependent for another reason, such as a
 `listOf`, gets no entry, since no hint would let `permute` move it. An option
 with two such custom types gets one entry per type, and needs both hints.

@@ -194,10 +194,10 @@ def test_order_unknown_in_the_json_report():
     result = fuzz("--property", "merge.permute", "--json", "-f", str(ORDER_TARGET_FILE), "unknown")
     assert result.returncode == 0, result.stderr
     reasons = [(e["path"], e["reason"], e["note"]) for e in json.loads(result.stdout)["coverage"]]
-    note = "types.odd.orderIndependent = true"
+    note = "types.odd.orderIndependent = true or options.{}.orderIndependent = true"
     assert reasons == [
-        ("order.named", "order-unknown", note),
-        ("order.single", "order-unknown", note),
+        ("order.named", "order-unknown", note.format('"order.named.<name>"')),
+        ("order.single", "order-unknown", note.format('"order.single"')),
     ]
 
 

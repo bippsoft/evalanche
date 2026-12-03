@@ -127,10 +127,16 @@ to the same value in any definition order.
   `lines`, `commas`, `envVar`, `attrListOf`, `attrs`, `unspecified` and
   `deferredModule`.
 
-A custom type is order-dependent unless a type hint sets
-`orderIndependent`, which `HintTable.order_independent` reads. A run that
+A custom type is order-dependent unless a hint sets `orderIndependent`. A
+type hint sets it wherever the type occurs. A path hint sets it at the
+outermost node of its path, so the walk carries each node's placeholder path
+as the hint resolver does: an `attrsOf` element adds its placeholder, a
+submodule or `attrTag` option adds its path, and `nullOr`, `either`,
+`coercedTo` and `functionTo` keep the path without being its outermost node.
+The path hint wins over an id hint and an id hint over a `name` hint, which
+`HintTable.order_flag` applies, as `docs/hints.md` describes. A run that
 selects `permute` adds an `order-unknown` coverage entry for each option such
-a type keeps in place, naming the hint to add, as `docs/generation.md`
+a type keeps in place, naming the hints to add, as `docs/generation.md`
 describes under "Coverage list".
 
 ## Comparing the sides
