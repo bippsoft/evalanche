@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import re
 from pathlib import Path
 
@@ -25,9 +26,11 @@ from evalanche import coverage, harness, outcome
 from evalanche.constraints import INT_MAX, INT_MIN, Paths
 from evalanche.evaluators import CPPNIX, EVALUATORS, pinned_lib
 from evalanche.fixture import FixtureDir
+from evalanche.hypothesis_internals import fixed_integer_draws
 from evalanche.signature import Placeholders
 from evalanche.strategies import (
     INT_EDGES,
+    INT_WINDOW,
     NAME_EDGES,
     Analysis,
     Bounds,
@@ -119,6 +122,26 @@ def draw(strategy, n: int) -> list:
         out.append(value)
 
     collect()
+    return out
+
+
+def loop_draw(strategy, n: int) -> list:
+    """`n` values from `strategy` drawn the way the fuzz loop draws them,
+    from random 8192-byte buffers through `fuzz_one_input` with the integer
+    draw from `fixed_integer_draws`."""
+    out = []
+
+    @settings(database=None, deadline=None, suppress_health_check=list(HealthCheck))
+    @given(strategy)
+    def collect(value):
+        out.append(value)
+
+    rng = random.Random(1)
+    with fixed_integer_draws():
+        for _ in range(50 * n):
+            if len(out) >= n:
+                break
+            collect.hypothesis.fuzz_one_input(rng.randbytes(8192))
     return out
 
 
@@ -473,6 +496,28 @@ def test_weights_per_draw(fixture_dir):
     values = [v.value for v in slots if v is not None]
     edges = sum(v in INT_EDGES for v in values) / len(values)
     assert 0.18 < edges < 0.4
+
+
+def test_int_window_under_the_loop(fixture_dir):
+    """Under the fuzz loop a wide range is uniform over its bits, so small
+    integers come from the window near zero at the weight in `Bounds`."""
+    schema = {
+        "options": [{"path": ["o"], "type": "int-x", "hasDefault": False}],
+        "types": {
+            "int-x": {"name": "int", "functor": "int", "description": "signed integer"},
+        },
+    }
+    configs = loop_draw(Generator(schema, fixture_dir).config(), 2000)
+    values = [c.get("o").value for c in configs]
+    others = [v for v in values if v not in INT_EDGES]
+    near = sum(abs(v) <= INT_WINDOW for v in others) / len(others)
+    assert 0.4 < near < 0.6
+
+
+def test_loop_draws_negative_bounded_ints():
+    """`fuzz_one_input` draws the negative part of a bounded range."""
+    values = loop_draw(st.integers(-3, 20), 2000)
+    assert any(v < 0 for v in values)
 
 
 # Every generated value passes its type under both evaluators.

@@ -112,11 +112,25 @@ strategy keyed on its id and depth. Weighted choices put the simple choice
 first, so shrinking moves toward undefined options, empty containers, `null`
 and the first edge value.
 
-Hypothesis draws the first choice more often than its weight in examples with
-many choices, because it favours simple examples. The weights hold per draw
-and are checked on a schema with twenty options. In the `scalars` fixture an
-option with a default is left undefined in about 55 percent of examples where
-the weight says one in three.
+Under the fuzz loop the weights hold as declared, since `sampled_from` and
+`booleans` read their choice straight from the buffer. In the `scalars`
+fixture an option with a default is undefined in 33.0 percent of 2,000
+modules, against a weight of one in three (#51). `@given` draws the first
+choice more often in examples with many choices, since its generate phase
+copies one span over another with the same label and fills a choice that no
+longer fits with the first choice of its type. The same option is then
+undefined in about 56 percent of modules. `tests/test_strategies.py` draws
+through `@given`, so it checks the weights on a schema with twenty options
+and a share of tolerance.
+
+Integers other than the edge values come from `[-256, 256]`, clipped to the
+type's bounds, at the weight in `Bounds.window`, which is one in two. The
+loop reads integers from the buffer without the weights that `st.integers`
+gives small values, so without the window 85 percent of 64-bit draws lie
+above 2^32. The loop draws integers with the corrected
+`BytestringProvider.draw_integer` that `docs/fuzzing.md` describes under
+Hypothesis internals, so a bounded range below or across 0 draws its
+negative values.
 
 Four rules come from evaluation and are not in #17.
 

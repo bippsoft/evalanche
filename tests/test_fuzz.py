@@ -8,20 +8,33 @@ adds to its private store so that no download happens.
 
 from __future__ import annotations
 
+import importlib
+import inspect
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, Phase, core, given, settings
+from hypothesis import strategies as st
+from hypothesis.internal import constants_ast
+from hypothesis.internal.conjecture import providers
 
 from evalanche import harness, reproducer, signature, targets
 from evalanche.evaluators import EVALUATORS, pinned_lib
 from evalanche.fixture import CONTENT, FixtureDir
 from evalanche.fuzz import derive_limits
+from evalanche.hypothesis_internals import (
+    fixed_integer_draws,
+    integer_draws_skip_min_value,
+    without_local_constants,
+)
 from evalanche.harness import RawResult
 from evalanche.outcome import Outcome
 from evalanche.stores import PrivateStores, SeedError
@@ -549,3 +562,119 @@ def test_run_line_carries_the_heap_cap():
         limits=harness.Limits(10.0, None),
     )
     assert header.limits_line() == "timeout 10 s, output limit 256 MiB, no heap cap"
+
+
+# Hypothesis internals. `docs/fuzzing.md` lists each private use from
+# `evalanche.hypothesis_internals`, and these tests fail by name when a
+# Hypothesis update moves one.
+
+
+def test_hypothesis_reads_the_local_constants_pool_where_fuzz_replaces_it():
+    """`without_local_constants` replaces `providers._get_local_constants`
+    and clears `providers.CONSTANTS_CACHE`, as Hypothesis 6.168.1 lays
+    them out."""
+    assert callable(providers._get_local_constants)
+    assert isinstance(providers._get_local_constants(), providers.Constants)
+    empty = providers.Constants()
+    assert all(not empty.set_for_type(t) for t in ("integer", "float", "bytes", "string"))
+    assert callable(providers.CONSTANTS_CACHE.cache.clear)
+    pool = providers.HypothesisProvider._local_constants
+    assert "_get_local_constants()" in inspect.getsource(pool.func)
+
+
+def test_local_literals_do_not_reach_the_shrink(tmp_path, monkeypatch):
+    """A module Hypothesis counts as local adds its literals to the pool,
+    and inside `without_local_constants` the draws stay the same."""
+    literal = 918273645546372819
+
+    @settings(
+        max_examples=2000,
+        database=None,
+        derandomize=True,
+        phases=[Phase.generate],
+        suppress_health_check=list(HealthCheck),
+    )
+    @given(st.integers())
+    def collect(value):
+        drawn.append(value)
+
+    with without_local_constants():
+        drawn: list[int] = []
+        collect()
+        before = drawn
+        assert not providers.HypothesisProvider(None)._local_constants.integers
+
+    (tmp_path / "evalanche_literals.py").write_text(f"VALUE = {literal}\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module("evalanche_literals")
+    assert constants_ast.is_local_module_file(module.__file__)
+    assert literal in providers._get_local_constants().integers
+
+    with without_local_constants():
+        drawn = []
+        collect()
+        assert drawn == before
+        assert not providers.HypothesisProvider(None)._local_constants.integers
+    assert literal in providers._get_local_constants().integers
+    monkeypatch.delitem(sys.modules, "evalanche_literals")
+
+
+def test_hypothesis_seeds_a_test_from_its_internal_seed_attribute():
+    """`Fuzzer.execute` seeds the shrink through
+    `_hypothesis_internal_use_seed`, which `get_random_for_wrapped_test`
+    reads first."""
+    assert "_hypothesis_internal_use_seed" in inspect.getsource(core.get_random_for_wrapped_test)
+
+    def draws(seed: int) -> list[int]:
+        out: list[int] = []
+
+        @settings(max_examples=50, database=None, phases=[Phase.generate])
+        @given(st.integers())
+        def collect(value):
+            out.append(value)
+
+        collect._hypothesis_internal_use_seed = seed
+        collect()
+        return out
+
+    assert draws(1) == draws(1)
+    assert draws(1) != draws(2)
+
+
+def test_hypothesis_has_the_bytestring_integer_draw_fuzz_replaces():
+    """`fixed_integer_draws` replaces `BytestringProvider.draw_integer` and
+    calls `_draw_bits`, as Hypothesis 6.168.1 lays them out."""
+    provider = providers.BytestringProvider
+    assert callable(provider.draw_integer)
+    assert callable(provider._draw_bits)
+    params = inspect.signature(provider.draw_integer).parameters
+    assert list(params) == ["self", "min_value", "max_value", "weights", "shrink_towards"]
+
+
+def test_the_guard_detects_the_missing_min_value_offset():
+    """Hypothesis 6.168.1 leaves `min_value` out, which 6.170.0 fixed in
+    `7219a20cac`. A Hypothesis update past the fix turns the override off,
+    and this test then fails as the reminder to remove it."""
+    assert integer_draws_skip_min_value()
+    with fixed_integer_draws():
+        assert not integer_draws_skip_min_value()
+    assert integer_draws_skip_min_value()
+
+
+def test_fixed_integer_draws_reach_every_bounded_value():
+    """Under `fuzz_one_input`, `integers(5, 10)` draws all six values and a
+    range below 0 draws, as with the 6.170.0 body."""
+    drawn: dict[str, set[int]] = {"pos": set(), "neg": set()}
+
+    @settings(database=None, deadline=None, suppress_health_check=list(HealthCheck))
+    @given(st.integers(5, 10), st.integers(-10, -1))
+    def collect(pos, neg):
+        drawn["pos"].add(pos)
+        drawn["neg"].add(neg)
+
+    rng = random.Random(1)
+    with fixed_integer_draws():
+        for _ in range(500):
+            collect.hypothesis.fuzz_one_input(rng.randbytes(8192))
+    assert drawn["pos"] == set(range(5, 11))
+    assert drawn["neg"] == set(range(-10, 0))

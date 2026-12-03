@@ -81,16 +81,16 @@ they depend on the hardware.
 
 | Row | 1 | 2 | 4 |
 |---|---|---|---|
-| `valid-input`, clean | 27 | 48 | 83 |
-| `head-empty-list` | 54 | 78 | 134 |
-| `target-rejection` | 55 | 84 | 145 |
-| `stack-overflow` | 26 | 28 | 26 |
-| `output-limit` | 24 | 23 | 23 |
-| `permute-reads-definitions` | 11 | 18 | 27 |
-| `split-merge-order` | 11 | 19 | 29 |
-| `merge/permute`, clean | 11 | 19 | 27 |
-| `differential`, clean | 12 | 19 | 29 |
-| `wording` | 22 | 38 | 62 |
+| `valid-input`, clean | 27 | 48 | 77 |
+| `head-empty-list` | 52 | 75 | 118 |
+| `target-rejection` | 42 | 62 | 100 |
+| `stack-overflow` | 29 | 31 | 31 |
+| `output-limit` | 24 | 25 | 25 |
+| `permute-reads-definitions` | 12 | 21 | 30 |
+| `split-merge-order` | 12 | 21 | 30 |
+| `merge/permute`, clean | 12 | 22 | 33 |
+| `differential`, clean | 15 | 28 | 43 |
+| `wording` | 25 | 45 | 83 |
 
 A `stack-overflow` or `output-limit` example runs until the evaluator stops
 it, so those rows gain little from more jobs. A `merge` case costs two
@@ -169,6 +169,42 @@ as `generated_sources`.
 When the target declares `options.assertions`, the generator draws no value
 for `assertions` and `warnings`, since they are the inputs of the check and
 random values there would only test `checkAssertWarn`.
+
+## Hypothesis internals
+
+The loop relies on three private parts of Hypothesis 6.168.1. The code is in
+`src/evalanche/hypothesis_internals.py`, and each part has a test in
+`tests/test_fuzz.py` that fails by name when an update moves it.
+
+- **`_hypothesis_internal_use_seed`**: `Fuzzer.execute` sets it on the
+  shrink test, since `@seed` and `derandomize` both drop the example
+  database the loop filled. `get_random_for_wrapped_test` reads it before
+  anything else. The guard test checks that it still does and that a seed
+  set there repeats its draws.
+- **`providers._get_local_constants`**: while shrinking, `HypothesisProvider`
+  sometimes draws a literal from the modules that Hypothesis counts as
+  local, meaning neither in `site-packages` nor in the standard library.
+  Which modules count depends on the installation. An editable checkout is
+  local, the package is not, and in a nixpkgs `python3.withPackages`
+  environment the standard library is local as well. The same seed then
+  shrank `permute-reads-definitions` to different definitions in the dev
+  shell and in the flake check. `without_local_constants`
+  replaces the function with an empty pool and clears
+  `providers.CONSTANTS_CACHE` for the shrink pass, and restores both after.
+  The guard tests check the function, the cache and the provider property
+  that reads them, and that importing a local module with a new literal
+  leaves the draws inside the helper unchanged.
+- **`BytestringProvider.draw_integer`**: `fuzz_one_input` draws every
+  choice through it, and in 6.168.1 it never adds `min_value` to the drawn
+  bits. No bounded draw is then below 0, `integers(5, 10)` draws only 5 to
+  7, and a range below 0 overruns every buffer (#51). Upstream fixed it in
+  6.170.0, commit `7219a20cac`. `fixed_integer_draws` puts the 6.170.0 body
+  in place for the exploration, and only while a draw of one zero byte for
+  `[-3, 20]` gives 0 instead of -3. On 6.170.0 or later the installed method
+  stays, and `test_the_guard_detects_the_missing_min_value_offset` fails as
+  the reminder to remove the override. The other guard tests check the
+  method's signature and that the fixed draw reaches all of `[5, 10]` and
+  `[-10, -1]`.
 
 ## Limits
 

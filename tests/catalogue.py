@@ -474,8 +474,8 @@ VALID_INPUT_ROWS = (
                 ),
             )
         ),
-        first_find=6,
-        max_examples=50,
+        first_find=18,
+        max_examples=72,
 ),
     Row(
         "target-rejection",
@@ -492,8 +492,8 @@ VALID_INPUT_ROWS = (
                 ),
             )
         ),
-        first_find=69,
-        max_examples=276,
+        first_find=11,
+        max_examples=50,
 ),
     Row(
         "missing-attr",
@@ -869,7 +869,12 @@ MERGE_ROWS = (
                 violated(
                     "permute",
                     "tally.firstKeys",
-                    ("tally = lib.mkIf true {", '  counts."" = 0;', "};", "tally.counts = { };"),
+                    (
+                        'tally.counts."" = 0;',
+                        "tally = lib.mkIf true {",
+                        "  counts = { };",
+                        "};",
+                    ),
                 ),
             ),
             layout=(
@@ -884,7 +889,7 @@ MERGE_ROWS = (
             ),
         ),
         args=merge_args("permute"),
-        first_find=206,
+        first_find=141,
         max_examples=500,
     ),
     Row(
@@ -901,8 +906,8 @@ MERGE_ROWS = (
         ),
         args=merge_args("drop-losers"),
         lib_patch=KEEP_LOSERS,
-        first_find=23,
-        max_examples=92,
+        first_find=24,
+        max_examples=96,
     ),
     Row(
         "unwrap-if-leak-if",
@@ -912,7 +917,7 @@ MERGE_ROWS = (
         ),
         args=merge_args("unwrap-if"),
         lib_patch=LEAK_IF,
-        first_find=8,
+        first_find=10,
         max_examples=50,
     ),
     Row(
@@ -929,7 +934,7 @@ MERGE_ROWS = (
         ),
         args=merge_args("split-merge"),
         lib_patch=NO_SUBMODULE_FLIP,
-        first_find=180,
+        first_find=190,
         max_examples=500,
     ),
     Row(
@@ -948,8 +953,8 @@ MERGE_ROWS = (
         ),
         args=merge_args("push-down"),
         lib_patch=FIRST_OPTION_OVERRIDE,
-        first_find=167,
-        max_examples=500,
+        first_find=123,
+        max_examples=492,
     ),
 ) + tuple(
     # `clean/merge` stays clean under each relation, with element-level

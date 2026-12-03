@@ -62,6 +62,7 @@ from evalanche import comparison, coverage, divergences, harness, hints, targets
 from evalanche.budget import DEFAULT_MAX_EXAMPLES
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
+from evalanche.hypothesis_internals import fixed_integer_draws, without_local_constants
 from evalanche.stores import PrivateStores
 from evalanche.outcome import (
     CONFLICT,
@@ -824,7 +825,8 @@ class Fuzzer:
         start = time.monotonic()
         try:
             try:
-                stopped = self.explore(explore, rng)
+                with fixed_integer_draws():
+                    stopped = self.explore(explore, rng)
             except KeyboardInterrupt:
                 stopped = "interrupted"
                 self.halted = True
@@ -832,7 +834,8 @@ class Fuzzer:
             if stopped == "interrupted":
                 failures = self.unchecked()
             else:
-                self.shrink(shrink)
+                with without_local_constants():
+                    self.shrink(shrink)
                 failures = self.failures()
         finally:
             shutil.rmtree(self.workdir, ignore_errors=True)

@@ -136,6 +136,11 @@ STRUCTURAL: dict[str, str] = {
 OPAQUE = frozenset(("pkgs", "fileset", "optionType", "optionDeclaration"))
 
 INT_EDGES = (0, 1, -1, 2**31 - 1, 2**31, 2**32, 2**53, INT_MAX, INT_MIN)
+# Non-edge integers come from `[-INT_WINDOW, INT_WINDOW]` at the weight in
+# `Bounds.window`, clipped to the type's bounds. The fuzz loop's buffer
+# source ignores the integer weights of `st.integers`, so a wide range is
+# uniform over its bits and almost never small without the window.
+INT_WINDOW = 256
 FLOAT_EDGES = (0.0, 1.0, -1.0, 0.1, 1.0e308, -1.0e308, MIN_NORMAL, 2.0)
 STR_EDGES = (
     "",
@@ -196,14 +201,16 @@ EQUALITY_MERGED = frozenset(("bool", "int", "float", "str", "enum", "strMatching
 @dataclass(frozen=True)
 class Bounds:
     """Sizes and depth from #17, which a run can override. `undefined` is
-    the weight of leaving an option with a default undefined, and `edge`
-    the weight of drawing an edge value, as `(numerator, denominator)`."""
+    the weight of leaving an option with a default undefined, `edge` the
+    weight of drawing an edge value, and `window` the weight of drawing a
+    non-edge integer near zero, as `(numerator, denominator)`."""
 
     max_size: int = 4
     max_depth: int = 4
     undefined: tuple[int, int] = (1, 3)
     edge: tuple[int, int] = (1, 4)
     null: tuple[int, int] = (1, 4)
+    window: tuple[int, int] = (1, 2)
 
 
 @dataclass(frozen=True)
@@ -1037,7 +1044,11 @@ class Generator:
     # Scalars.
 
     def _ints(self, lo: int, hi: int, edges: Iterable[int]) -> st.SearchStrategy[Value]:
-        return self._edges((Int(e) for e in edges), st.integers(lo, hi).map(Int))
+        base = st.integers(lo, hi)
+        near_lo, near_hi = max(lo, -INT_WINDOW), min(hi, INT_WINDOW)
+        if near_lo <= near_hi and (near_lo, near_hi) != (lo, hi):
+            base = _weighted(self.bounds.window, st.integers(near_lo, near_hi), base)
+        return self._edges((Int(e) for e in edges), base.map(Int))
 
     def _floats(self, lo: float | None = None, hi: float | None = None) -> st.SearchStrategy[Value]:
         return st.floats(
