@@ -155,6 +155,52 @@ def test_strict_exits_before_the_first_evaluation():
     assert "coverage, 0 options without full strategy" in clean.stderr
 
 
+ORDER_TARGET_FILE = FIXTURES / "order-targets.nix"
+ORDER_HINT = "hint types.odd.orderIndependent = true"
+
+
+def test_order_unknown_names_the_hint_and_passes_strict():
+    result = fuzz("--strict", "--property", "merge.permute", "-f", str(ORDER_TARGET_FILE), "unknown")
+    assert result.returncode == 0, result.stderr
+    assert "coverage, 2 options without full strategy" in result.stderr
+    for path in ("order.named", "order.single"):
+        assert f"  {path}  odd  order-unknown  merge.permute does not move it  {ORDER_HINT}" in (
+            result.stderr
+        )
+    # `listOf` keeps `order.listed` order-dependent whatever the hint says.
+    assert "order.listed  odd  order-unknown" not in result.stderr
+    assert "covered by hint: order.listed.*  odd  unknown-type" in result.stderr
+
+
+def test_order_unknown_needs_permute():
+    result = fuzz("-f", str(ORDER_TARGET_FILE), "unknown")
+    assert result.returncode == 0, result.stderr
+    assert "order-unknown" not in result.stderr
+    result = fuzz("--property", "merge.drop-losers", "-f", str(ORDER_TARGET_FILE), "unknown")
+    assert result.returncode == 0, result.stderr
+    assert "order-unknown" not in result.stderr
+
+
+def test_order_independent_hint_removes_order_unknown():
+    result = fuzz(
+        "--strict", "--property", "merge.permute", "--json", "-f", str(ORDER_TARGET_FILE), "known"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "coverage, 0 options without full strategy" in result.stderr
+    assert json.loads(result.stdout)["coverage"] == []
+
+
+def test_order_unknown_in_the_json_report():
+    result = fuzz("--property", "merge.permute", "--json", "-f", str(ORDER_TARGET_FILE), "unknown")
+    assert result.returncode == 0, result.stderr
+    reasons = [(e["path"], e["reason"], e["note"]) for e in json.loads(result.stdout)["coverage"]]
+    note = "types.odd.orderIndependent = true"
+    assert reasons == [
+        ("order.named", "order-unknown", note),
+        ("order.single", "order-unknown", note),
+    ]
+
+
 def test_shorthand_several_modules_form_one_target():
     result = fuzz("modules/port.nix", "modules/name.nix")
     assert_baseline_passed(result)

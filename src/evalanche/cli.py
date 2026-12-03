@@ -467,6 +467,8 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
     all_entries = coverage.build(strategies.Analysis(schema))
     entries, covered = (all_entries, []) if table is None else hints.split_coverage(all_entries, table)
+    if merge.PERMUTE in relations:
+        entries = entries + merge.order_unknown(strategies.Analysis(schema), table)
     noun = "option" if len(entries) == 1 else "options"
     print(f"coverage, {len(entries)} {noun} without full strategy", file=sys.stderr)
     for entry in entries:

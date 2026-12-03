@@ -18,6 +18,10 @@ Reasons:
   the type cannot show.
 - `high-rejection`: a path whose generated values the type check refuses
   too often, added by the run.
+- `order-unknown`: a custom type without `orderIndependent` that alone
+  keeps `merge.permute` from moving an option, added by `merge.order_unknown`
+  when the run selects `permute`. The note holds the hint that turns
+  `permute` on for it.
 
 Consequences:
 
@@ -28,9 +32,12 @@ Consequences:
   `either` branch.
 - `consumer options not generated`: the deferred module gets only `{}` and
   the options its type declares.
+- `merge.permute does not move it`: the option is generated, and `permute`
+  leaves its definitions in place.
 
-With `--strict`, any entry other than `high-rejection` stops the run before
-the first evaluation, and `blocking` returns those entries.
+With `--strict`, any entry other than `high-rejection` and `order-unknown`
+stops the run before the first evaluation, and `blocking` returns those
+entries.
 """
 
 from __future__ import annotations
@@ -49,11 +56,15 @@ from evalanche.strategies import (
 )
 
 HIGH_REJECTION = "high-rejection"
+ORDER_UNKNOWN = "order-unknown"
+# The reasons `--strict` lets through.
+NOT_BLOCKING = frozenset((HIGH_REJECTION, ORDER_UNKNOWN))
 
 LEFT_AT_DEFAULT = "left at default"
 NO_DEFAULT = "no default, configs reading it fail"
 AVOIDED = "only values without it are generated"
 CONSUMERS = "consumer options not generated"
+NOT_PERMUTED = "merge.permute does not move it"
 
 BARE = re.compile(r"[A-Za-z_][A-Za-z0-9_'-]*")
 
@@ -84,7 +95,12 @@ class Entry:
         }
 
     def line(self) -> str:
-        return f"{self.path}  {self.name}  {self.reason}  {self.consequence}"
+        """The text form. Only an `order-unknown` entry shows its note,
+        which is the hint to add."""
+        text = f"{self.path}  {self.name}  {self.reason}  {self.consequence}"
+        if self.reason == ORDER_UNKNOWN and self.note:
+            text += f"  hint {self.note}"
+        return text
 
 
 def show_path(path: Iterable[str]) -> str:
@@ -201,4 +217,4 @@ def build(analysis: Analysis) -> list[Entry]:
 
 def blocking(entries: Iterable[Entry]) -> list[Entry]:
     """The entries that make `--strict` exit before the first evaluation."""
-    return [e for e in entries if e.reason != HIGH_REJECTION]
+    return [e for e in entries if e.reason not in NOT_BLOCKING]

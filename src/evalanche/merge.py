@@ -66,7 +66,7 @@ from typing import Any
 from hypothesis import reject
 from hypothesis import strategies as st
 
-from evalanche import harness, success, targets
+from evalanche import coverage, harness, success, targets
 from evalanche.constraints import Constraint, IntRange, NonEmptyList, Numbers, Paths, Strings
 from evalanche.evaluators import LIX
 from evalanche.fuzz import Evaluated, Failure, Fuzzer, SignatureFailure
@@ -80,7 +80,7 @@ from evalanche.signature import (
     option_frame,
     parse_option,
 )
-from evalanche.strategies import EQUALITY_MERGED, HINTED, Analysis, Gap, Option
+from evalanche.strategies import EQUALITY_MERGED, HINTED, UNKNOWN_TYPE, Analysis, Gap, Option
 from evalanche.values import (
     Attrs,
     List,
@@ -185,27 +185,81 @@ def relations(properties: Iterable[str]) -> tuple[str, ...]:
     return tuple(r for r in RELATIONS if r in chosen)
 
 
-def order_independent(analysis: Analysis, table, type_id: str, seen: frozenset = frozenset()) -> bool:
+def order_independent(analysis: Analysis, table, type_id: str) -> bool:
     """Whether a type and every type nested in it merge to the same value
     in any definition order. A custom type counts only with a hint that
     sets `orderIndependent`."""
+    return _order_blockers(analysis, table, type_id, frozenset()) == []
+
+
+def _order_blockers(analysis: Analysis, table, type_id: str, seen: frozenset) -> list[str] | None:
+    """The custom types without `orderIndependent` in the subtree of
+    `type_id`, or None when the subtree is order-dependent for another
+    reason, which no hint changes. An empty list means order-independent."""
     if type_id in seen:
-        return True
+        return []
     kind = analysis.kinds[type_id]
     if kind == HINTED or isinstance(kind, Gap):
-        return table is not None and table.order_independent(type_id)
+        if table is not None and table.order_independent(type_id):
+            return []
+        base = analysis.base_kinds[type_id]
+        custom = isinstance(base, Gap) and base.reason == UNKNOWN_TYPE
+        return [type_id] if custom else None
     if isinstance(kind, Constraint):
-        if isinstance(kind.strategy, NonEmptyList):
-            return False
-        return True
+        return None if isinstance(kind.strategy, NonEmptyList) else []
     if kind in OI_LEAVES:
-        return True
+        return []
     if kind in OI_CONTAINERS:
-        return all(
-            order_independent(analysis, table, c, seen | {type_id})
-            for c in analysis.children(type_id)
-        )
-    return False
+        out: list[str] = []
+        for c in analysis.children(type_id):
+            found = _order_blockers(analysis, table, c, seen | {type_id})
+            if found is None:
+                return None
+            out += [i for i in found if i not in out]
+        return out
+    return None
+
+
+def order_unknown(analysis: Analysis, table) -> list[coverage.Entry]:
+    """One `order-unknown` entry per option and custom type that keeps
+    `permute` from moving the option. An option whose subtree is
+    order-dependent for another reason gets none, since no hint would let
+    `permute` move it. The root freeform type counts as an option at the
+    root, as in `coverage.build`."""
+    roots = [(o.path, o.type) for o in analysis.options if not o.read_only]
+    if analysis.freeform is not None:
+        roots.append(((), analysis.freeform))
+    entries = []
+    for path, type_id in roots:
+        for custom in _order_blockers(analysis, table, type_id, frozenset()) or ():
+            node = analysis.node(custom)
+            entries.append(
+                coverage.Entry(
+                    path=coverage.show_path(path),
+                    name=node.get("name", ""),
+                    functor=node.get("functor"),
+                    description=node.get("description"),
+                    reason=coverage.ORDER_UNKNOWN,
+                    consequence=coverage.NOT_PERMUTED,
+                    note=f"types.{_hint_key(analysis, custom)}.orderIndependent = true",
+                    type_id=custom,
+                )
+            )
+    return entries
+
+
+def _hint_key(analysis: Analysis, type_id: str) -> str:
+    """The type hint key for a custom node: its name when every node of
+    that name is custom, since a name hint reaches all of them, and its
+    id otherwise."""
+    name = analysis.node(type_id).get("name") or ""
+    same = [i for i, n in analysis.types.items() if n.get("name") == name]
+    custom = all(
+        isinstance(analysis.base_kinds[i], Gap) and analysis.base_kinds[i].reason == UNKNOWN_TYPE
+        for i in same
+    )
+    key = name if name and custom else type_id
+    return coverage.show_path((key,))
 
 
 # Schema contexts.

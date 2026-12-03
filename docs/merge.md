@@ -128,7 +128,10 @@ to the same value in any definition order.
   `deferredModule`.
 
 A custom type is order-dependent unless a type hint sets
-`orderIndependent`, which `HintTable.order_independent` reads.
+`orderIndependent`, which `HintTable.order_independent` reads. A run that
+selects `permute` adds an `order-unknown` coverage entry for each option such
+a type keeps in place, naming the hint to add, as `docs/generation.md`
+describes under "Coverage list".
 
 ## Comparing the sides
 

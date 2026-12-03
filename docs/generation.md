@@ -223,6 +223,7 @@ a node already on its path, so a recursive type is reported once.
 | `no-finite-value` | a submodule with no finite value |
 | `partial-deferred` | every `deferredModule` |
 | `high-rejection` | added by the run for a path refused too often |
+| `order-unknown` | added when the run selects `merge.permute`, for an option a custom type keeps `permute` from moving |
 
 The consequence follows from the nearest enclosing option. When that option
 can never be defined, the consequence is `left at default` or
@@ -231,9 +232,20 @@ that avoid the position, such as `listOf (custom)` drawing only `[ ]`, the
 consequence is `only values without it are generated`. A deferred module gets
 `consumer options not generated`.
 
+An `order-unknown` entry comes from `merge.order_unknown`, which walks each
+option's type subtree as `merge.permute` does. It names one custom type
+without `orderIndependent`, and its consequence is
+`merge.permute does not move it`. The line ends with the hint that turns
+`permute` on for that type, such as `hint types.odd.orderIndependent = true`,
+and the JSON report carries the hint as the entry's `note`. The hint key is
+the type's name when every node of that name is custom, and its id otherwise.
+An option whose subtree is order-dependent for another reason, such as a
+`listOf`, gets no entry, since no hint would let `permute` move it. An option
+with two such custom types gets one entry per type, and needs both hints.
+
 `evalanche fuzz` prints the list on stderr after the baseline. With `--strict`
-any entry other than `high-rejection` stops the run with exit code 3 before the
-first evaluation. Code 2 stays reserved for usage and target errors, so 3 says
+any entry other than `high-rejection` and `order-unknown` stops the run with
+exit code 3 before the first evaluation. Code 2 stays reserved for usage and target errors, so 3 says
 that the target loaded and the coverage list was refused.
 
 ## Checks
