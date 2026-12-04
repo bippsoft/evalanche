@@ -1,8 +1,13 @@
 # evalanche
 
-evalanche is a differential fuzzer for Nix evaluators. It generates Nix
-expressions, evaluates each one with CppNix and with Lix, and reports where the
-two disagree.
+evalanche is a property-based fuzzer for Nix module libraries. It reads the
+option types of a target, generates module definitions that those types
+accept, and evaluates each case in its own isolated process. A property that
+fails is reported as a failure signature with a shrunk example and a
+standalone reproducer. The `differential` property evaluates every case under
+each evaluator, CppNix and Lix, and reports where they disagree. Standalone
+`lib.evalModules` modules are supported now, and NixOS modules, home-manager
+and flake-parts entry points follow.
 
 The project is at an early stage. The program reads targets, lists them,
 prints their option schema and fuzzes a target with the `valid-input`
@@ -38,12 +43,15 @@ nix develop -c evalanche --version
 
 ## Targets
 
-A target is an attrset `{ kind ? "modules"; modules; lib; specialArgs ? { }; class ? null; budget ? null; }`,
-evaluated with `lib.evalModules`. Any other attribute is a target error. A
-target that omits `lib` gets `inputs.nixpkgs.lib` when it comes from a flake
-with a `nixpkgs` input, and the pinned `lib` otherwise. A target that sets
-`lib` may also set `libRoot` to the path of its `lib` directory, for a `lib`
-that evalanche cannot locate itself. `budget = { maxExamples ? null; timeBudget ? null; }`
+A target is an attrset with the attributes `kind`, `modules`, `lib`,
+`libRoot`, `specialArgs`, `class`, `hints` and `budget`, evaluated with
+`lib.evalModules`. Only `modules` is required. `kind` defaults to
+`"modules"`, `specialArgs` and `hints` to `{ }`, and `class` to `null`. Any
+other attribute is a target error. A target that omits `lib` gets
+`inputs.nixpkgs.lib` when it comes from a flake with a `nixpkgs` input, and
+the pinned `lib` otherwise. A target that sets `lib` may also set `libRoot`
+to the path of its `lib` directory, for a `lib` that evalanche cannot locate
+itself. `budget = { maxExamples ? null; timeBudget ? null; }`
 sets the run budget of the target.
 
 The target argument takes three forms.

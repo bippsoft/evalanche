@@ -23,8 +23,16 @@ selection arrive in M2.
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 [i42]: https://github.com/bippsoft/evalanche/issues/42
+[i43]: https://github.com/bippsoft/evalanche/issues/43
 [i45]: https://github.com/bippsoft/evalanche/issues/45
 [i46]: https://github.com/bippsoft/evalanche/issues/46
+[i49]: https://github.com/bippsoft/evalanche/issues/49
+[i52]: https://github.com/bippsoft/evalanche/issues/52
+[i58]: https://github.com/bippsoft/evalanche/issues/58
+[i60]: https://github.com/bippsoft/evalanche/issues/60
+[i62]: https://github.com/bippsoft/evalanche/issues/62
+[i64]: https://github.com/bippsoft/evalanche/issues/64
+[i78]: https://github.com/bippsoft/evalanche/issues/78
 
 ## Adding field
 
@@ -49,10 +57,10 @@ compares it against the transformed side. Settled in [#18][c18].
 ## Baseline evaluation
 
 The evaluation of a target with no generated definitions. `fuzz` runs it under
-both evaluators before fuzzing, and a baseline that fails under either one is a
-target error. Settled in [#15][c15a]. It runs with a 60 s timeout and no heap
-cap, and any outcome class other than `success` fails it, as settled in
-[#16][c16].
+every evaluator of the run before fuzzing, and a baseline that fails under
+any one is a target error. Settled in [#15][c15a]. It runs with a 60 s timeout
+and no heap cap, and any outcome class other than `success` fails it, as
+settled in [#16][c16].
 
 ## Budget source
 
@@ -129,7 +137,10 @@ Settled in [#20][c20].
 ## Corpus entry
 
 The `<digest>.json` file for one failure signature of one target, with its
-stored definitions and two observation records. Settled in [#20][c20].
+stored definitions and two observation records. Settled in [#20][c20]. Each
+stored definition is `{ text, value }`, the value-tree Nix text and the exact
+JSON of the value tree that replay rebuilds the example from, as settled in
+[#45][i45].
 
 ## Corpus fixture
 
@@ -149,7 +160,14 @@ The per-run list of option paths that have no strategy or a high rejection
 rate. Each entry carries a path, a type, a reason and a consequence. The list
 is printed at the top of every report. Settled in [#17][c17]. Under `--strict`
 a target that loads but has a coverage entry stops with exit `3`, as revised in
-[#15][c15c].
+[#15][c15c]. `high-rejection` and `order-unknown` entries are let through, as
+built in [#64][i64].
+
+## Covered by hint
+
+The report list of coverage entries that a replacing hint owns, under a
+replacing path hint or on a node with a replacing type hint. The JSON
+report records them as `hints.coveredByHint`. Built in [#43][i43].
 
 ## Cross-check
 
@@ -212,7 +230,8 @@ stack overflow as the plain stderr line
 
 The code base an evaluator comes from, `cppnix` or `lix`, so that two versions
 of one evaluator share it. A known divergence names its sides by family.
-Settled in [#46][i46].
+Settled in [#46][i46]. An observation record stores it as `kin`, which is the
+name for an evaluator without a family, as built in [#45][i45].
 
 ## Evaluator grouping
 
@@ -284,6 +303,13 @@ Settled in [#17][c17]. Every file holds the fixture content, as settled in
 `<fixture>` in stored definitions, replaced by the corpus fixture on replay.
 Settled in [#20][c20].
 
+## Fuzz check budget
+
+The wall time the `fuzz` check is designed to stay under on each CI platform,
+5 minutes on `ubuntu-24.04` and `ubuntu-24.04-arm` and 8 minutes on
+`macos-15`, counted without installing Nix or fetching the closure. It is a
+design limit and not a check failure. Settled in [#30][c30].
+
 ## Fuzz step timeout
 
 The step `timeout-minutes` on the `fuzz` build of a check job, twice the
@@ -298,6 +324,14 @@ Its file path is one of the `generated_sources` of an evaluation, so a parse
 error in it is an internal error. Settled in [#16][c16] and built in
 [#35][i35]. A case spreads its definitions over 1 to 4 generated modules, each
 with its own `_file`, as settled in [#18][c18].
+
+## Group hint
+
+A path hint keyed by an attrset of options that is not a type node, such as
+`services.greeter` or the root `""`. It takes only `value`, `oneOf` and
+`python`, and `orderIndependent` on it is a load error, since the attrset can
+hold standard options whose merge order lib fixes. Built in [#43][i43], with
+the `orderIndependent` error from [#78][i78].
 
 ## Hint
 
@@ -325,7 +359,9 @@ The merged hints of a target, its `--hints` files and its Python file. A later
 
 The Nix daemon installed on a runner, CppNix or Lix, that target loading and
 read-only evaluations reach when the store is `auto`. Settled in
-[#53][c53].
+[#53][c53]. The Lix daemon is `lixPackageSets.lix_2_96.lix`, built from the
+nixpkgs rev locked in `flake.lock`, and a job step fails unless the client
+and the daemon both report Lix 2.96, as built in [#60][i60].
 
 ## Host job
 
@@ -337,10 +373,24 @@ outside the sandbox against a host daemon. Settled in [#53][c53].
 A test enabled by `EVALANCHE_HOST=1` that needs a real host, such as a
 systemd user manager or a host `store =` setting. Settled in [#53][c53].
 
+## Inactive definition
+
+A generated definition under `mkIf false`, with any priority and a freshly
+drawn value. A position with a default may put every definition under
+`mkIf false`. Built in [#42][i42].
+
 ## Input update pull request
 
 The monthly lock update, opened by the maintenance App and expected to fail
 `constraints` and `version`. Settled in [#53][c53].
+
+## Integer window
+
+The range `[-256, 256]`, clipped to the type's bounds, that half of the
+integers other than edge values come from, at the weight in `Bounds.window`.
+The fuzz loop reads integers without the small-value weights of
+`st.integers`, so without the window most 64-bit draws lie above 2^32. Built
+in [#52][i52].
 
 ## Internal error
 
@@ -441,6 +491,12 @@ refuses, such as a bound plus or minus one, a wrong scalar kind, `null`
 without `nullOr` or conflicting definitions. Settled in [#17][c17], with the
 table near misses in [#23][c23] and conflicting definitions in [#18][c18].
 
+## Nix text
+
+A hint value `{ nix = "<text>"; }` that the printer writes verbatim into the
+generated module, where `config`, `lib` and `pkgs` are bound. It is the
+`NixText` node of the value tree. Built in [#43][i43].
+
 ## No finite value
 
 The coverage reason `no-finite-value`, for a submodule that requires an
@@ -449,11 +505,12 @@ draws it. Built in [#35][i35].
 
 ## Normalised message
 
-The CppNix message with ANSI codes stripped and literals replaced by `<int>`,
-`<float>`, `<name>`, `<store-path>`, `<fixture>` and `<root>`. Settled in
-[#14][c14]. `<root>` replaces the target root, which lib prints in the
-definition list of a type check. It goes before `<store-path>`, which
-replaces a path to a store entry in any store directory, as #58 decided.
+An evaluator message with ANSI codes stripped and literals replaced by
+`<int>`, `<float>`, `<name>`, `<store-path>`, `<fixture>` and `<root>`.
+Settled in [#14][c14]. `<root>` replaces the target root, which lib prints in
+the definition list of a type check. It goes after `<fixture>` and before
+`<store-path>`, which replaces a store-shaped path, as settled in
+[#58][i58].
 
 ## Observation record
 
@@ -473,7 +530,25 @@ fields. Option selection arrives in M2. Settled in [#15][c15b].
 
 A position whose type, including every nested type, merges to the same value
 in any definition order. `permute` moves only definitions at such positions.
-Settled in [#18][c18].
+Settled in [#18][c18]. A custom type counts as order-independent only through
+`orderIndependent`, as built in [#42][i42].
+
+## Order-unknown entry
+
+The coverage reason `order-unknown`, added when a run selects
+`merge.permute`, for an option that a custom type without
+`orderIndependent` keeps `permute` from moving. Its consequence is
+`merge.permute does not move it`, and its note names the type hint and the
+path hint that would turn `permute` on there. `--strict` lets it through.
+Built in [#64][i64], with the path hint note from [#78][i78].
+
+## `orderIndependent`
+
+The hint flag that declares a custom type order-independent for
+`merge.permute`. It goes on a type hint, or on a path hint with a replacing
+field whose outermost node is the custom type, and a path hint's value wins
+over a type hint's. Settled in [#19][c19], with the path form from
+[#78][i78].
 
 ## Outcome class
 
@@ -496,7 +571,9 @@ evaluator killed for passing it gets the class `output-limit`. Settled in
 ## Path hint
 
 A hint keyed by an option path written with the schema placeholders, as the
-coverage list prints it. Settled in [#19][c19].
+coverage list prints it. Settled in [#19][c19]. It applies at the outermost
+node of its path, so its `orderIndependent` reaches a custom type only when
+that type is the outermost node there, as settled in [#78][i78].
 
 ## Path shorthand
 
@@ -524,7 +601,8 @@ CppNix, which runs every example of `valid-input` and `merge`. Settled in
 A `LocalStore` under the run workdir, one for each evaluator, opened with
 `--read-write-mode --store local?root=DIR` and removed with the workdir.
 `fuzz`, the shrink pass, the Lix cross-check and the baseline evaluate in
-it. Settled in [#24][c24].
+it. Settled in [#24][c24]. The `merge` sides and `replay` evaluate in it
+too, as built in [#49][i49] and [#45][i45].
 
 ## Probe
 
@@ -559,6 +637,13 @@ evaluator's result alone. The final save replaces it. Settled in
 A function in the hint set's Python file that takes a context and returns a
 strategy for one node. Settled in [#19][c19].
 
+## Re-signing
+
+Moving a corpus entry stored under an older `signatureScheme` to its new
+digest when replay finds equal components and `foundBy`. The entry keeps
+`first`, `count` and its definitions, and replay reports it as `failing`
+with `re-signed from <old id>`. Settled in [#58][i58].
+
 ## Rejected
 
 The expected outcome class `rejected`, for a module-system rejection of a
@@ -584,11 +669,19 @@ A hint field that replaces the derived strategy for a node and everything below
 it, which is `value`, `oneOf`, `range`, `python` or `define = "never"`. A hint
 holds at most one. Settled in [#19][c19].
 
+## Replay group
+
+The entries of one target that share their options and hint sources. A
+group loads the target, reads the hints, seeds the private stores and runs
+the baseline once. Settled in [#45][i45].
+
 ## Replay result
 
 `failing`, `fixed`, `expected`, `changed` or `target-error`, the outcome of
 replaying one corpus entry. Settled in [#20][c20]. `fuzz` adds
-`not-replayed` for an entry its deadline cut, as settled in [#45][i45].
+`not-replayed` for an entry its deadline cut, and a `differential` entry
+whose case now matches a known divergence is `expected`, as settled in
+[#45][i45]. A re-signed entry is `failing`, as settled in [#58][i58].
 
 ## Reproducer
 
@@ -631,7 +724,8 @@ drawn from `os.urandom`. Settled in [#20][c20].
 The rule for agreement between the base side and the transformed side. Both
 sides have the same outcome class, and either equal JSON values on `success` or
 equal normalised messages once the location block is removed. Settled in
-[#18][c18].
+[#18][c18]. The block removed is the `Definition values` list of files and
+values, which `permute` and `split-merge` reorder, as built in [#42][i42].
 
 ## Signature block
 
@@ -657,12 +751,26 @@ and the corpus shows the display id in its place. Settled in [#14][c14].
 ## Signature scheme
 
 The version number of the signature rules, hashed into every signature id.
-Settled in [#14][c14].
+Settled in [#14][c14]. It is `3` since [#58][i58], which replaces the target
+root before store paths and finds store paths in any store directory.
 
 ## Signature status
 
 `new` or `known`, whether a signature found while exploring already had a
 corpus entry. Settled in [#20][c20].
+
+## Simplify pass
+
+`MergeFuzzer.simplify`, which runs after the Hypothesis shrink pass on each
+shrunk merge case. It removes empty modules and spare wrappers from the base
+modules while the case still gives its signature, and draws nothing from
+Hypothesis. Built in [#62][i62].
+
+## Spare wrapper
+
+One `mkIf true`, `mkOverride 100` or `mkMerge` of one element in a generated
+module, which leaves the value as it was. The simplify pass removes them
+outermost first. Built in [#62][i62].
 
 ## Store copy
 
@@ -673,13 +781,21 @@ to the private store. Settled in [#24][c24].
 
 The `nix copy` of a flake target's source and the locked inputs loading
 resolved, from the caller's store into each private store before the first
-evaluation. Settled in [#24][c24].
+evaluation. Settled in [#24][c24]. When the schema has a `package` option,
+each loop also seeds the pinned lib store path once per invocation, as built
+in [#49][i49].
 
 ## Store variables
 
 `NIX_STORE_DIR`, `NIX_STATE_DIR`, `NIX_LOG_DIR`, `NIX_REMOTE` and
 `NIX_DAEMON_SOCKET_PATH`, the only `NIX_*` variables an evaluation receives.
 Settled in [#39][c39].
+
+## Store-shaped path
+
+A directory path followed by an entry name of 32 nix-base32 digits and `-`,
+in any store directory. The normalised message replaces it with
+`<store-path>`, after the target root. Settled in [#58][i58].
 
 ## Stub derivation
 
@@ -693,8 +809,9 @@ The configuration of a successful evaluation walked by `success.nix` and
 printed with `--json`, which `merge` compares between sides and
 `differential` between evaluators. `_module` is
 dropped, a function becomes `{ "__function": true }`, a derivation prints as
-its `outPath` and a path as its text. Settled in [#18][c18], with the path
-rule from [#42][i42].
+its `outPath` and a path as its text. The keys `__toString` and `outPath` of
+an attrset that is not a derivation get the prefix `__evalanche:`. Settled in
+[#18][c18], with the path and key rules from [#42][i42].
 
 ## Target
 
@@ -768,16 +885,23 @@ and a path hint beats both. Settled in [#19][c19].
 The checked-in classification of every `lib.types` name at the verified rev,
 held in `LIB_TYPES`. Settled in [#23][c23].
 
+## Unused expect
+
+The report list of expect entries that matched no example in the run. The
+JSON report records them as `hints.unusedExpect`. Built in [#43][i43].
+
 ## User override
 
 A `--option NAME VALUE` given to `fuzz`, `replay` or `schema`. It applies after
-the fixed settings on both evaluators. Settled in [#39][c39].
+the fixed settings on every evaluator of the run. Settled in [#39][c39].
 
 ## Value tree
 
 The Python representation of a generated value, rendered to Nix text by a
 single printer. Its nodes cover `null`, bool, int, float, string, path literal,
-list, attrset, lambda and stub derivation. Settled in [#17][c17].
+list, attrset, lambda and stub derivation. Settled in [#17][c17]. [#42][i42]
+added `MkIf`, `MkMerge`, `MkOverride`, `MkOrder` and `Module`, and [#43][i43]
+added `HintRef` and `NixText`.
 
 ## Verdict job
 
