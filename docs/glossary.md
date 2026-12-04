@@ -37,6 +37,7 @@ arrives with [#26][i26].
 [i63]: https://github.com/bippsoft/evalanche/issues/63
 [i64]: https://github.com/bippsoft/evalanche/issues/64
 [i78]: https://github.com/bippsoft/evalanche/issues/78
+[i83]: https://github.com/bippsoft/evalanche/issues/83
 
 ## Adding field
 
@@ -827,9 +828,15 @@ to the private store. Settled in [#24][c24].
 
 The `nix copy` of a flake target's source and the locked inputs loading
 resolved, from the caller's store into each private store before the first
-evaluation. Settled in [#24][c24]. When the schema has a `package` option,
-each loop also seeds the pinned lib store path once per invocation, as built
-in [#49][i49].
+evaluation. Settled in [#24][c24]. A `package` option seeds nothing, since
+it draws store files, as built in [#83][i83].
+
+## Store file
+
+A value tree node for the store path of an empty file that the evaluation
+writes with `builtins.toFile`, its string context discarded. It prints as
+the expression and never as the literal path. A `package` option draws
+`evalanche-package-a`, `-b` and `-c`. Built in [#83][i83].
 
 ## Store variables
 
@@ -947,7 +954,7 @@ The Python representation of a generated value, rendered to Nix text by a
 single printer. Its nodes cover `null`, bool, int, float, string, path literal,
 list, attrset, lambda and stub derivation. Settled in [#17][c17]. [#42][i42]
 added `MkIf`, `MkMerge`, `MkOverride`, `MkOrder` and `Module`, and [#43][i43]
-added `HintRef` and `NixText`.
+added `HintRef` and `NixText`. [#83][i83] added `StoreFile`.
 
 ## Verdict job
 

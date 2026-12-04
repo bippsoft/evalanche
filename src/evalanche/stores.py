@@ -46,14 +46,12 @@ class PrivateStores:
     """One private store root for each evaluator, under `root`.
 
     `seconds` holds the time the last seed took by evaluator name, and
-    stays empty until `seed` copies something. `seeded` holds the paths
-    copied so far by evaluator name.
+    stays empty until `seed` copies something.
     """
 
     root: Path
     roots: dict[str, Path]
     seconds: dict[str, float]
-    seeded: dict[str, set[str]]
 
     @classmethod
     def create(cls, workdir: Path, evaluators: Iterable[Evaluator]) -> PrivateStores:
@@ -63,7 +61,7 @@ class PrivateStores:
             path = root / evaluator.name
             path.mkdir(parents=True, exist_ok=True)
             roots[evaluator.name] = path
-        return cls(root, roots, {}, {})
+        return cls(root, roots, {})
 
     def store(self, evaluator: Evaluator) -> harness.LocalStore:
         return harness.LocalStore(self.roots[evaluator.name])
@@ -83,7 +81,6 @@ class PrivateStores:
             done = list(pool.map(lambda e: self._copy(e, paths), evaluators))
         for evaluator, seconds in zip(evaluators, done, strict=True):
             self.seconds[evaluator.name] = seconds
-            self.seeded.setdefault(evaluator.name, set()).update(paths)
 
     def _copy(self, evaluator: Evaluator, paths: tuple[str, ...]) -> float:
         # The copy runs under the caller configuration, so it reads the
@@ -111,11 +108,6 @@ class PrivateStores:
                 f"seeding the {evaluator.name} store failed\n{result.stderr.strip()}"
             )
         return time.monotonic() - start
-
-    def holds(self, evaluator: Evaluator, paths: Iterable[str]) -> bool:
-        """Whether a seed has already copied every path in `paths` into the
-        store of `evaluator`."""
-        return set(paths) <= self.seeded.get(evaluator.name, set())
 
     def remove(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)

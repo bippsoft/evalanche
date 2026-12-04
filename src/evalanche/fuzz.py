@@ -399,15 +399,6 @@ class Fuzzer:
             invalid=run.invalid,
             pattern_misses=pattern_misses,
         )
-        # A `package` option can draw the pinned lib store path, and
-        # `builtins.storePath` would copy it into an empty private store in
-        # every evaluation until one finishes. The stores get it first.
-        seed = self.generator.package_store_paths
-        if seed and not all(stores.holds(e, seed) for e in (self.cppnix, self.lix)):
-            self.progress(f"store seed: the pinned lib source for `package` options")
-            stores.seed((self.cppnix, self.lix), seed)
-            times = ", ".join(f"{n} {t:.1f} s" for n, t in stores.seconds.items())
-            self.progress(f"store seed: copied in {times}")
         self.signer = Signer(
             Roots(loaded.root, loaded.lib_root),
             self.placeholders,

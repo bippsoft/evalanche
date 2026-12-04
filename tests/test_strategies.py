@@ -32,6 +32,7 @@ from evalanche.strategies import (
     INT_EDGES,
     INT_WINDOW,
     NAME_EDGES,
+    PACKAGE_FILES,
     Analysis,
     Bounds,
     Generator,
@@ -51,6 +52,7 @@ from evalanche.values import (
     MkMerge,
     Null,
     PathLiteral,
+    StoreFile,
     Str,
     StubDerivation,
     Value,
@@ -187,6 +189,16 @@ def generator(schema, fixture_dir, store_dir, store_paths, **kwargs) -> Generato
 
 
 # The printer.
+
+
+def test_store_files_print_as_expressions():
+    value = List((StoreFile("evalanche-package-a"), Int(1)))
+    assert to_nix(value) == (
+        "[\n"
+        '  (builtins.unsafeDiscardStringContext (builtins.toFile "evalanche-package-a" ""))\n'
+        "  1\n"
+        "]"
+    )
 
 
 def test_scalars_print_as_nix():
@@ -496,6 +508,21 @@ def test_weights_per_draw(fixture_dir):
     values = [v.value for v in slots if v is not None]
     edges = sum(v in INT_EDGES for v in values) / len(values)
     assert 0.18 < edges < 0.4
+
+
+def test_package_draws_stubs_and_store_files(fixture_dir):
+    """A `package` option draws stub derivations and the three store files,
+    and never a literal store path, so no store needs a seed."""
+    schema = {
+        "options": [{"path": ["p"], "type": "package-x", "hasDefault": False}],
+        "types": {
+            "package-x": {"name": "package", "functor": "package", "description": "package"},
+        },
+    }
+    values = [c.get("p") for c in draw(Generator(schema, fixture_dir).config(), 300)]
+    files = {v.name for v in values if isinstance(v, StoreFile)}
+    assert files == set(PACKAGE_FILES)
+    assert all(isinstance(v, (StoreFile, StubDerivation)) for v in values)
 
 
 def test_int_window_under_the_loop(fixture_dir):

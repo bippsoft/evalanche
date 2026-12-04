@@ -143,6 +143,19 @@ class StubDerivation:
 
 
 @dataclass(frozen=True)
+class StoreFile:
+    """A store path string for a file that the evaluation writes itself,
+    `builtins.toFile <name> ""` with its string context discarded (#83).
+
+    The value is a store path that exists in whatever store the evaluation
+    opens, so it needs no seed. It prints as the expression and never as
+    the literal path, since the path depends on the store directory.
+    """
+
+    name: str
+
+
+@dataclass(frozen=True)
 class HintRef:
     """A value in a hint set that is used as the exact Nix value, such as a
     derivation or a function. `base` is the Nix expression of the hint set,
@@ -226,6 +239,7 @@ Value = (
     | Attrs
     | Lambda
     | StubDerivation
+    | StoreFile
     | HintRef
     | NixText
     | MkMerge
@@ -304,7 +318,8 @@ def int_literal(value: int) -> str:
 def _atomic(value: Value) -> bool:
     """Whether `value` prints as a single token or a bracketed form that
     needs no parentheses in a list. Negative numbers, path literals, Nix
-    text and `elemAt` hint references print their own parentheses."""
+    text, store files and `elemAt` hint references print their own
+    parentheses."""
     if isinstance(value, NearMiss):
         return _atomic(value.value)
     return not isinstance(value, Lambda | StubDerivation | MkMerge | MkIf | MkOverride | MkOrder)
@@ -378,6 +393,8 @@ def _print(value: Value, level: int) -> str:
             return f"x: if x == null then {branches[0]} else {branches[1]}"
         case StubDerivation():
             return _stub(value)
+        case StoreFile(name):
+            return store_file(name)
         case HintRef(base, index):
             return hint_ref(base, index)
         case MkMerge(items):
@@ -428,6 +445,11 @@ def _stub(stub: StubDerivation) -> str:
     if extra:
         text += " // { " + " ".join(extra) + " }"
     return text
+
+
+def store_file(name: str) -> str:
+    """The Nix expression for the store path of a `StoreFile`."""
+    return f"(builtins.unsafeDiscardStringContext (builtins.toFile {string(name)} \"\"))"
 
 
 def hint_ref(base: str, index: Sequence[str | int]) -> str:
@@ -555,8 +577,8 @@ def from_python(value: Any) -> Value:
 def to_python(value: Value) -> Any:
     """Plain Python data for a value tree, for the rules in
     `evalanche.constraints`. A path literal becomes a `PurePosixPath`, and
-    lambdas, stub derivations, hint references and Nix text stay as
-    nodes."""
+    lambdas, stub derivations, store files, hint references and Nix text
+    stay as nodes."""
     match value:
         case Null():
             return None
@@ -611,6 +633,8 @@ def tree_to_json(value: Value | Module) -> dict:
                 "mainProgram": main_program,
                 "shellPath": shell_path,
             }
+        case StoreFile(name):
+            return {"node": "storeFile", "name": name}
         case HintRef(base, index):
             return {"node": "hint", "base": base, "index": list(index)}
         case NixText(text):
@@ -658,6 +682,8 @@ def tree_from_json(data: dict) -> Any:
             return StubDerivation(
                 data["name"], tuple(data["outputs"]), data.get("mainProgram"), data.get("shellPath")
             )
+        case "storeFile":
+            return StoreFile(data["name"])
         case "hint":
             return HintRef(data["base"], tuple(data["index"]))
         case "nix":

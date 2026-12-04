@@ -87,6 +87,7 @@ from evalanche.values import (
     NearMiss,
     Null,
     PathLiteral,
+    StoreFile,
     Str,
     Value,
     from_python,
@@ -175,6 +176,9 @@ NAME_EDGES = (
 COERCED_NAMES = frozenset(("__toString", "outPath"))
 STUB_NAMES = ("foo", "foo-1.0", "hello-2.12.1", "a")
 SHELL_PATHS = ("/bin/sh", "/run/current-system/sw/bin/bash")
+# The store files a `package` option draws, each written by the evaluation
+# itself, so no store needs a seed for them (#83).
+PACKAGE_FILES = ("evalanche-package-a", "evalanche-package-b", "evalanche-package-c")
 RELATIVE_PATHS = ("relative", "a/b", "with space/x")
 
 # Nix base32, which store path hashes are written in.
@@ -922,6 +926,9 @@ class Generator:
         hinted types refuse nothing, so they get no near miss."""
         if isinstance(v, NearMiss):
             v = v.value
+        if isinstance(v, StoreFile):
+            # A store file is a store path string at run time.
+            v = Str(_store_path(self.store_dir, NONEXISTENT_HASH, v.name))
         if not isinstance(v, (Null, Bool, Int, Float, Str, PathLiteral, List, Attrs, Lambda, Stub)):
             return False
         kind = self.analysis.kinds[type_id]
@@ -1169,25 +1176,14 @@ class Generator:
         payload = self.analysis.node(type_id).get("payload") or {}
         return self._paths(Paths(payload.get("absolute"), payload.get("inStore")))
 
-    @property
-    def package_store_paths(self) -> tuple[str, ...]:
-        """The existing store paths that `package` options draw. An
-        evaluation passes them to `builtins.storePath`, so the private
-        stores must hold them."""
-        if not any(kind == "package" for kind in self.analysis.kinds.values()):
-            return ()
-        return self.store_paths[:-1]
-
     def _t_package(self, type_id: str, depth: int, path=None) -> st.SearchStrategy[Value]:
         # `types.package` turns a store path string into a derivation with
         # `builtins.storePath`, which a writable store substitutes when the
-        # path is missing. Only store paths that exist are drawn.
-        existing = self.store_paths[:-1]
-        if not existing:
-            return self._stubs(shell=False)
-        store = st.sampled_from(tuple(Str(p) for p in existing))
+        # path is missing. The store files exist in every store, since the
+        # evaluation writes them.
+        files = st.sampled_from(tuple(StoreFile(n) for n in PACKAGE_FILES))
         return st.sampled_from((False,) * 7 + (True,)).flatmap(
-            lambda pick: store if pick else self._stubs(shell=False)
+            lambda pick: files if pick else self._stubs(shell=False)
         )
 
     # Generic data for `anything`, `attrs`, `raw` and `unspecified`.

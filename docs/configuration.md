@@ -104,9 +104,7 @@ reached 2.5 GB before CppNix 2.36.0 stopped abnormally, while
 Forcing `outPath` instantiates the derivation, which writes `.drv` files
 into the private store of the evaluator. A NixOS selection with a package
 option therefore needs the nixpkgs source in the private store. A flake
-target seeds its `nixpkgs` input, and a target file seeds the pinned lib
-source when the schema has a `package` option, as [fuzzing.md](fuzzing.md)
-describes.
+target seeds its `nixpkgs` input, as [fuzzing.md](fuzzing.md) describes.
 
 ## Derived paths
 

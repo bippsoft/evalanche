@@ -121,14 +121,11 @@ a flake target they are the store copy of the flake and every locked input
 that `nix flake archive --dry-run` names and the caller's store holds. An
 input that loading did not read stays out, so the evaluation fetches it
 under configuration isolation and fails as before when it needs credentials.
-Path shorthand and target files seed nothing. When the schema has a
-`package` option, the generator can draw the pinned lib store path, which
-`builtins.storePath` would otherwise copy into an empty store during an
-evaluation and run past the timeout. Each loop then seeds that path as
-well, once per invocation, before its first evaluation. The progress line
-`store seed:` gives the number of paths and the time each copy took.
-Copying the nixpkgs source takes about 12 s on aarch64-darwin for each
-evaluator, and the baseline after it takes 40 ms.
+Path shorthand and target files seed nothing. A `package` option draws
+store files that the evaluation writes itself, as
+[generation.md](generation.md) describes, so it seeds nothing either. The
+progress line `store seed:` gives the number of paths and the time each copy
+took.
 
 Both evaluators name the paths of a private store under the store directory
 of `NIX_STORE_DIR`, or `/nix/store`, and write them under `DIR/nix/store`.

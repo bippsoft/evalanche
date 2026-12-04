@@ -13,8 +13,8 @@ from #23, and the code is split across four modules.
 ## Value tree and printer
 
 A generated value is a tree of `Null`, `Bool`, `Int`, `Float`, `Str`,
-`PathLiteral`, `List`, `Attrs`, `Lambda`, `StubDerivation`, `HintRef` and
-`NixText` nodes, the wrappers `MkIf`, `MkMerge`, `MkOverride` and `MkOrder`,
+`PathLiteral`, `List`, `Attrs`, `Lambda`, `StubDerivation`, `StoreFile`,
+`HintRef` and `NixText` nodes, the wrappers `MkIf`, `MkMerge`, `MkOverride` and `MkOrder`,
 and `NearMiss`, and
 `to_nix` renders it as Nix text. Values never travel as JSON, since JSON has no
 path, function or derivation. The same text appears in a fuzzing run and in a
@@ -33,6 +33,11 @@ reproducer, so it has to be readable as well as exact.
   path never shares a prefix with a `name = { ... };` binding. Names that are
   not identifiers, and the keywords, are quoted.
 - **Path literals** print as `(/. + "<path>")`, which survives spaces.
+- **Store files** print as
+  `(builtins.unsafeDiscardStringContext (builtins.toFile "<name>" ""))`, the
+  store path of an empty file that the evaluation writes itself. The text
+  never holds the literal store path, since that depends on the store
+  directory.
 - **Hint references** print as an index into their hint set, such as
   `target.hints.options."services.greeter.package".value`, with a list index
   written as `builtins.elemAt`. A reference into a `--hints` file starts from
@@ -144,10 +149,14 @@ Four rules come from evaluation and are not in #17.
   fixture store path is drawn, and the `inStore` candidates stay as they
   were, built from the pinned lib store path and a fixed nonexistent hash.
   Evaluations run in private stores (#24), so a copy reads back.
-- **Package store paths**: `types.package` turns a store path string into a
+- **Package store files**: `types.package` turns a store path string into a
   derivation with `builtins.storePath`. In a writable store a missing path is
-  substituted and fails, so a `package` option draws only the store paths
-  that exist, and never the fixed nonexistent hash.
+  substituted and fails, so a `package` option never draws the fixed
+  nonexistent hash. It draws a stub derivation, or one time in eight a store
+  file named `evalanche-package-a`, `evalanche-package-b` or
+  `evalanche-package-c` (#83). The evaluation writes the file into the store
+  it opens, so no private store needs a seed for `package` options. A target
+  that needs real derivations names them with `oneOf` or `value` hints.
 - **`__toString` and `outPath` beside a coercing check**: `either` and
   `coercedTo` run each branch's check on the same value. The `path` and
   `package` checks call `toString` on an attrset. An attrset whose

@@ -27,6 +27,7 @@ import pytest
 
 from evalanche import corpus, replay
 from evalanche.corpus import Corpus, display_ids
+from evalanche.evaluators import EVALUATORS
 from evalanche.fixture import CONTENT
 from evalanche.signature import Signature
 from evalanche.values import (
@@ -37,6 +38,7 @@ from evalanche.values import (
     NearMiss,
     NixText,
     PathLiteral,
+    StoreFile,
     Str,
     map_tree_text,
     tree_from_json,
@@ -393,7 +395,13 @@ def test_display_ids_lengthen_on_collision():
 
 
 def test_value_tree_json_is_exact():
-    value = Attrs((("n", NearMiss(Int(-1), "intBetween-abc")), ("t", NixText("pkgs.hello"))))
+    value = Attrs(
+        (
+            ("n", NearMiss(Int(-1), "intBetween-abc")),
+            ("t", NixText("pkgs.hello")),
+            ("p", StoreFile("evalanche-package-a")),
+        )
+    )
     assert tree_from_json(json.loads(json.dumps(tree_to_json(value)))) == value
 
 
@@ -436,6 +444,66 @@ def test_fixture_is_rewritten(tmp_path: Path):
 
 
 # Other properties and classes.
+
+
+STORE_FILE_MODULE = """\
+{ config, lib, ... }:
+{
+  options.p = lib.mkOption {
+    type = lib.types.nullOr lib.types.package;
+    default = null;
+  };
+  options.out = lib.mkOption {
+    type = lib.types.str;
+    default = "";
+  };
+  config.out =
+    if config.p != null && lib.hasPrefix "evalanche-package-" config.p.name then
+      throw "store file ${config.p.outPath}"
+    else
+      "";
+}
+"""
+
+
+def test_store_files_replay_and_reproduce(tmp_path: Path):
+    """A `package` option draws a store file in fresh private stores on
+    both evaluators. The message names its store path, which the signature
+    normalises. The stored entry replays, and the reproducer fails the same
+    way with its `run` line and its `plain` line."""
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "package.nix").write_text(STORE_FILE_MODULE)
+    done = evalanche(
+        "fuzz", "--json", "--seed", "1", "--max-examples", "200", "package.nix", cwd=work
+    )
+    assert done.returncode == 1, done.stderr
+    assert "store seed" not in done.stderr
+    report = json.loads(done.stdout)
+    (failure,) = report["failures"]
+    assert failure["signature"]["message"] == "store file <store-path>"
+    root = Path(os.path.realpath(work / ".evalanche"))
+    entry = stored(root)[failure["digest"]]
+    (definition,) = entry["definitions"]
+    assert "builtins.toFile \"evalanche-package-" in definition["text"]
+    assert "-evalanche-package-" not in json.dumps(definition)
+    text = Path(failure["reproducer"]["file"]).read_text()
+    assert "builtins.toFile \"evalanche-package-" in text
+    assert catalogue.reproducer_codes(text, report, tmp_path) == {"cppnix": 1, "lix": 1}
+    path = tmp_path / "plain.nix"
+    path.write_text(text)
+    for evaluator in EVALUATORS:
+        plain = subprocess.run(
+            [str(evaluator.bin_dir() / "nix-instantiate"), "--eval", "--strict", str(path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert plain.returncode == 1, plain.stderr
+        assert "store file /" in plain.stderr
+        assert "-evalanche-package-" in plain.stderr
+    done, replayed = replay_json(work)
+    assert [e["result"] for e in entries(replayed)] == ["failing"]
 
 
 def corpus_row(case: str, tmp_path: Path) -> tuple[dict, Path, Path]:
