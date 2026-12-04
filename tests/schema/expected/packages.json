@@ -1,0 +1,57 @@
+{
+  "fingerprintDepth": 3,
+  "freeformType": null,
+  "options": [
+    {
+      "hasDefault": false,
+      "internal": false,
+      "path": [
+        "named"
+      ],
+      "readOnly": false,
+      "type": "package-766eabb05cfc",
+      "visible": true
+    },
+    {
+      "hasDefault": false,
+      "internal": false,
+      "path": [
+        "plugin"
+      ],
+      "readOnly": false,
+      "type": "package-b175a4076215",
+      "visible": true
+    }
+  ],
+  "schemaVersion": 2,
+  "types": {
+    "package-766eabb05cfc": {
+      "deprecationMessage": null,
+      "description": "package",
+      "descriptionClass": "noun",
+      "functor": "package",
+      "hasEmptyValue": false,
+      "name": "package",
+      "nested": {},
+      "payload": {},
+      "probes": {
+        "derivationWithoutShellPath": true
+      },
+      "reachesTypeCycle": false
+    },
+    "package-b175a4076215": {
+      "deprecationMessage": null,
+      "description": "plugin package",
+      "descriptionClass": "noun",
+      "functor": "package",
+      "hasEmptyValue": false,
+      "name": "package",
+      "nested": {},
+      "payload": {},
+      "probes": {
+        "derivationWithoutShellPath": false
+      },
+      "reachesTypeCycle": false
+    }
+  }
+}

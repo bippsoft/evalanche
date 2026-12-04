@@ -78,8 +78,12 @@ apart from `listOf` without forcing the empty value.
 share all their metadata and differ only in `check`. It is `{}` except on
 nodes with `functor = "package"`, where it is
 `{ "derivationWithoutShellPath": <bool> }`. The bool is the result of
-`builtins.tryEval (type.check { type = "derivation"; })`, and a caught throw
-counts as `false`. `package` accepts that value and `shellPackage` rejects
+`builtins.tryEval (type.check value)`, and a caught throw counts as `false`.
+The value is `{ type = "derivation"; name = "probe"; outPath = ...; }` with a
+store path under `builtins.storeDir`. It carries `name` and `outPath` because a
+custom package type can read them in `check`, as the NetworkManager plugin type
+in nixpkgs does, and a missing attribute is an error that `tryEval` does not
+catch. `package` accepts that value and `shellPackage` rejects
 it, which is the only way the export tells them apart. `probes` enters the id,
 so the two types get different ids.
 

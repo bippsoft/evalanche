@@ -229,13 +229,22 @@ let
   # Fixed values whose `check` result tells apart types that share their
   # metadata. `shellPackage` is `package` with a stricter `check`, and only
   # the probe separates the two. A throw caught by `tryEval` counts as false.
+  # The value carries `name` and `outPath` since a custom package type can
+  # read them in `check`, and a missing attribute is an error `tryEval` does
+  # not catch.
   probesOf =
     t:
     if t.functor.name == "package" then
       {
         derivationWithoutShellPath =
           let
-            r = builtins.tryEval (t.check { type = "derivation"; });
+            r = builtins.tryEval (
+              t.check {
+                type = "derivation";
+                name = "probe";
+                outPath = "${builtins.storeDir}/00000000000000000000000000000000-probe";
+              }
+            );
           in
           r.success && r.value;
       }
