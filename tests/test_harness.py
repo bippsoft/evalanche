@@ -50,6 +50,10 @@ CHAINED_ATTRSETS = (
     " (builtins.genList (x: x) 10000000)) null"
 )
 
+# A timeout well above `DEFAULT_TIMEOUT` for cases that wait on a resource
+# limit, which a loaded runner can slow past the default.
+LIMIT_TIMEOUT = 60.0
+
 # Both evaluators recognise a stack overflow only on x86_64, where they read
 # the stack pointer in their SIGSEGV handler.
 RECOGNISES_STACK_OVERFLOW = platform.machine() in ("x86_64", "AMD64")
@@ -90,6 +94,9 @@ class HarnessCases:
         result = evaluate(Evaluation(self.evaluator, Expression(text), **kwargs))
         self.assertFalse(group_exists(result.pgid), "process group outlived the result")
         return result
+
+    def assertNotTimedOut(self, result):
+        self.assertFalse(result.timed_out, f"timed out after {result.elapsed:.1f} s")
 
     def assertError(self, result, needle):
         self.assertEqual(result.exit_code, 1, result.stderr[-500:])
@@ -170,13 +177,17 @@ class HarnessCases:
         self.assertError(result, "max-call-depth exceeded")
 
     def test_native_stack_overflow(self):
-        result = self.run_expr(DEEP_CALLS, options=(("max-call-depth", "100000000"),))
+        result = self.run_expr(
+            DEEP_CALLS,
+            options=(("max-call-depth", "100000000"),),
+            limits=Limits(timeout=LIMIT_TIMEOUT),
+        )
+        self.assertNotTimedOut(result)
         if RECOGNISES_STACK_OVERFLOW:
             self.assertError(result, "stack overflow (possible infinite recursion)")
         else:
             self.assertIsNone(result.exit_code)
             self.assertEqual(result.signal, signal.SIGSEGV)
-            self.assertFalse(result.timed_out)
             self.assertEqual(result.messages, 0)
 
     def test_heap_cap_one_allocation(self):
@@ -189,21 +200,26 @@ class HarnessCases:
         self.assertIsNone(result.raw_msg)
 
     def test_heap_cap_incremental_growth(self):
-        result = self.run_expr(CHAINED_ATTRSETS, limits=Limits(heap="128M"))
+        result = self.run_expr(
+            CHAINED_ATTRSETS, limits=Limits(timeout=LIMIT_TIMEOUT, heap="128M")
+        )
+        self.assertNotTimedOut(result)
         if self.evaluator is CPPNIX:
             self.assertEqual(result.signal, signal.SIGABRT)
             self.assertIn("std::bad_alloc", result.stderr)
         else:
             self.assertError(result, "out of memory")
-        self.assertFalse(result.timed_out)
         self.assertLess(result.peak_rss, 128 * MiB + 200 * MiB)
 
     @unittest.skipUnless(sys.platform == "linux", "macOS rejects ulimit -v")
     def test_address_space_limit(self):
         result = self.run_expr(
             CHAINED_ATTRSETS,
-            limits=Limits(heap=None, wrapper=address_space_wrapper(2**30)),
+            limits=Limits(
+                timeout=LIMIT_TIMEOUT, heap=None, wrapper=address_space_wrapper(2**30)
+            ),
         )
+        self.assertNotTimedOut(result)
         if self.evaluator is CPPNIX:
             self.assertEqual(result.signal, signal.SIGABRT)
             self.assertIn("std::bad_alloc", result.stderr)
