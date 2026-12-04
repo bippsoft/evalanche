@@ -34,11 +34,14 @@ the name.
 
 | Source | Identity |
 |---|---|
-| flake | the ref as given, a local path made canonical, and the name |
+| flake | the ref as given, a local path made canonical, and the name, or `attrPath` for a dotted fragment |
 | target file | the canonical file path and the name |
 | path shorthand | the canonical module paths in the order given |
 
-The lib root is not part of the identity.
+A `--select` selection adds `select`, the list of prefixes, to the identity
+of any source, since stored definitions evaluate differently under another
+selection. The `options` attribute of a configuration target is not part of
+the identity. The lib root is not part of the identity.
 
 `<digest>` is the full sha256 that the signature id is cut from. File names
 never change, except when replay moves an entry signed under an older
@@ -203,6 +206,8 @@ evalanche replay [ID ...]
   that matches nothing is a usage error.
 - `--target TARGET`, with `-f FILE` as in `fuzz`, limits the replay to one
   target. `--target` repeats for path shorthand with several modules.
+  `--select` picks the target's entries recorded with that selection, and
+  without `--target` it is a usage error.
 - `--option` replaces the stored option list. `--hints` replaces the stored
   `--hints` files, and `--no-hints` drops the target's own hints. Without
   them the stored values apply. A moved hints file is a target error unless

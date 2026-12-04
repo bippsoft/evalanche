@@ -28,10 +28,16 @@ import re
 import shlex
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from evalanche import harness, success, targets
 from evalanche.evaluators import pinned_source
 from evalanche.values import INDENT, Attrs, Module, attr_name, module_expression, string
+
+FORCE_NIX = Path(__file__).resolve().parent / "force.nix"
+CONFIGURATION = "configuration"
+# The probe module of `targets.nix`, which exposes the configuration's `lib`.
+PROBE_MODULE = "({ lib, ... }: { _module.args.evalancheLib = lib; })"
 
 ISOLATION = (
     "env -u NIX_CONFIG NIX_CONF_DIR=/nonexistent NIX_USER_CONF_FILES=/nonexistent "
@@ -106,13 +112,25 @@ def target_binding(loaded: targets.LoadedTarget) -> tuple[str, bool]:
         fallback = pinned_lib_expression(2)
     elif isinstance(target, targets.FlakeTarget):
         flake = f"(builtins.getFlake {string(loaded.flake_ref)})"
-        raw = f"{flake}.evalancheTargets.{attr_name(target.attr)}"
+        if target.path is None:
+            raw = f"{flake}.evalancheTargets.{attr_name(target.attr)}"
+        else:
+            raw = flake + "".join(f".{attr_name(name)}" for name in target.path)
         if loaded.lib_source == "inputs.nixpkgs":
             fallback = f"{flake}.inputs.nixpkgs.lib"
         else:
             fallback = pinned_lib_expression(2)
     else:
         raise TypeError(target)
+    if loaded.kind == CONFIGURATION:
+        if isinstance(target, targets.FlakeTarget) and target.path is not None:
+            # A dotted fragment may name the configuration itself.
+            text = (
+                f"{INDENT}raw = {raw};\n"
+                f'{INDENT}target = if raw ? kind then raw else {{ configuration = raw; }};\n'
+            )
+            return text, False
+        return f"{INDENT}target = {raw};\n", False
     if loaded.lib_source == "target":
         return f"{INDENT}target = {raw};\n", True
     text = (
@@ -202,13 +220,44 @@ def _arguments(extra_args: bool, level: int) -> str:
     return args
 
 
-def _checked(assertions: bool) -> str:
-    if assertions:
+def _result(loaded: targets.LoadedTarget, extra_args: bool, level: int) -> str:
+    """The `result = ...;` binding at `level`. A configuration target is
+    extended with the probe module, which `_checked` reads `lib` from."""
+    pad = INDENT * level
+    if loaded.kind == CONFIGURATION:
         return (
-            "target.lib.asserts.checkAssertWarn result.config.assertions "
+            f"{pad}result = target.configuration.extendModules {{\n"
+            f"{pad}{INDENT}modules = [ {PROBE_MODULE} ] ++ generated;\n"
+            f"{pad}}};\n"
+        )
+    return f"{pad}result = target.lib.evalModules {{\n{_arguments(extra_args, level + 1)}{pad}}};\n"
+
+
+def _checked(loaded: targets.LoadedTarget, assertions: bool) -> str:
+    """The checked configuration, cut to the selection and forced as
+    `force.nix` forces it."""
+    lib = "result._module.args.evalancheLib" if loaded.kind == CONFIGURATION else "target.lib"
+    checked = "config"
+    if assertions:
+        checked = (
+            f"{lib}.asserts.checkAssertWarn result.config.assertions "
             "(result.config.warnings or [ ]) config"
         )
-    return "config"
+    if loaded.select is not None:
+        checked = f"forcing.select result.options {targets.nix_select(loaded.select)} ({checked})"
+    return f"forcing.force ({checked})"
+
+
+def forcing_binding(level: int = 1) -> str:
+    """`force.nix` inlined as `forcing`."""
+    text = force_text().replace("\n", "\n" + INDENT * level)
+    return f"{INDENT * level}forcing = {text};\n"
+
+
+def force_text() -> str:
+    """`force.nix` as one Nix expression without its comments."""
+    lines = FORCE_NIX.read_text(encoding="utf-8").splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith("#")).strip()
 
 
 def render(
@@ -225,16 +274,16 @@ def render(
     `files` holds the `_file` index of each module."""
     lines = header_lines(header)
     binding, extra_args = target_binding(loaded)
-    args = _arguments(extra_args, 2)
     body = (
         "let\n"
         + binding
         + generated_binding(configs, files)
-        + f"{INDENT}result = target.lib.evalModules {{\n{args}{INDENT}}};\n"
+        + forcing_binding()
+        + _result(loaded, extra_args, 1)
         + f'{INDENT}config = builtins.removeAttrs result.config [ "_module" ];\n'
         + "in\n"
     )
-    checked = _checked(assertions)
+    checked = _checked(loaded, assertions)
     if throw is None:
         body += checked + "\n"
     else:
@@ -269,10 +318,11 @@ def render_merge(
     pad = INDENT * 3
     body += (
         f"{INDENT}walk = {walker};\n"
-        f"{INDENT}eval =\n{INDENT * 2}generated:\n{INDENT * 2}let\n"
-        f"{pad}result = target.lib.evalModules {{\n{_arguments(extra_args, 4)}{pad}}};\n"
-        f'{pad}config = builtins.removeAttrs result.config [ "_module" ];\n'
-        f"{INDENT * 2}in\n{INDENT * 2}walk ({_checked(assertions)});\n"
+        + forcing_binding()
+        + f"{INDENT}eval =\n{INDENT * 2}generated:\n{INDENT * 2}let\n"
+        + _result(loaded, extra_args, 3)
+        + f'{pad}config = builtins.removeAttrs result.config [ "_module" ];\n'
+        + f"{INDENT * 2}in\n{INDENT * 2}walk ({_checked(loaded, assertions)});\n"
     )
     names = [name for name, _ in sides]
     fallback = " or null" if path else ""

@@ -26,21 +26,30 @@ NEW_STORE = '$(realpath "$(mktemp -d)")'
 
 
 @functools.cache
-def seeded_stores() -> PrivateStores:
-    """Private stores that hold the pinned nixpkgs source."""
-    workdir = Path(tempfile.mkdtemp(prefix="evalanche-reproduce-"))
-    atexit.register(shutil.rmtree, workdir, ignore_errors=True)
-    stores = PrivateStores.create(workdir, EVALUATORS)
+def pinned_store_path() -> str:
+    """The store path of the pinned nixpkgs source in the caller's store.
+
+    `fetchTarball` names the store path from the NAR hash and finds it in
+    the caller's store without a download. In the flake checks, which use a
+    store of their own, it is the copy that `nix store add` made.
+    """
     source = pinned_source()
-    # `fetchTarball` names the store path from the NAR hash and finds it in
-    # the caller's store without a download.
     expression = (
         f"builtins.fetchTarball {{ url = {json.dumps(source.url)}; "
         f"sha256 = {json.dumps(source.nar_hash)}; }}"
     )
     result = oneshot.evaluate(CPPNIX, expression, json=True)
     assert result.ok, result.stderr
-    stores.seed(EVALUATORS, [json.loads(result.stdout)])
+    return json.loads(result.stdout)
+
+
+@functools.cache
+def seeded_stores() -> PrivateStores:
+    """Private stores that hold the pinned nixpkgs source."""
+    workdir = Path(tempfile.mkdtemp(prefix="evalanche-reproduce-"))
+    atexit.register(shutil.rmtree, workdir, ignore_errors=True)
+    stores = PrivateStores.create(workdir, EVALUATORS)
+    stores.seed(EVALUATORS, [pinned_store_path()])
     return stores
 
 

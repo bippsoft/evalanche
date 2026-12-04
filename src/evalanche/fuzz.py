@@ -349,8 +349,9 @@ class Fuzzer:
         self.progress = progress or (lambda line: print(line, file=sys.stderr))
         # With `options.assertions` declared, the evaluation checks the
         # assertions, so `assertions` and `warnings` are the check's inputs
-        # and are never generated.
-        self.assertions = any(o["path"] == ["assertions"] for o in schema["options"])
+        # and are never generated. Loading reads the declaration, since an
+        # option selection can leave `assertions` out of the schema.
+        self.assertions = loaded.declares_assertions(schema)
         if self.assertions:
             schema = dict(
                 schema,

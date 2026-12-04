@@ -282,13 +282,10 @@ def test_unknown_attribute_is_a_target_error():
     )
 
 
-def test_unknown_kind_is_a_target_error():
+def test_configuration_kind_without_configuration_is_a_target_error():
     result = evalanche("fuzz", "-f", str(BAD_TARGET_FILE), "configuration")
     assert result.returncode == 2
-    assert (
-        'target `configuration`: attribute `kind` has the unknown value "configuration"'
-        in result.stderr
-    )
+    assert "target `configuration`: unknown attribute `modules`" in result.stderr
 
 
 def test_missing_modules_is_a_target_error():
@@ -459,10 +456,15 @@ def test_flake_nixpkgs_input_supplies_lib():
     ]
 
 
-def test_dotted_fragment_is_a_usage_error():
+def test_dotted_fragment_needs_a_configuration_or_kind():
+    # A dotted fragment is an attribute path, and a value without `kind` or
+    # `_type = "configuration"` is neither a target nor a configuration.
     result = evalanche("fuzz", "./flake#evalancheTargets.service")
     assert result.returncode == 2
-    assert "usage error" in result.stderr
+    assert (
+        "`evalancheTargets.service` of flake `./flake` is an attrset with neither"
+        in result.stderr
+    )
 
 
 def test_flake_without_flake_nix():

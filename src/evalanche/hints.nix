@@ -149,12 +149,7 @@ in
     target: items:
     let
       inherit (target) lib;
-      ev = lib.evalModules (
-        {
-          inherit (target) modules specialArgs;
-        }
-        // (if target.class == null then { } else { inherit (target) class; })
-      );
+      ev = target.extend [ ];
       step =
         type: s:
         if s ? option then

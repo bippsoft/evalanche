@@ -64,15 +64,24 @@ class CorpusError(RuntimeError):
 def identity(target: targets.Target) -> dict:
     """The canonical identity of a target, as `target.json` holds it. A
     flake target is its ref as given, with a local path made canonical,
-    and its name. A target file is its canonical path and its name. Path
-    shorthand is the canonical module paths in the order given."""
+    and its name, or `attrPath` for a dotted fragment. A target file is its
+    canonical path and its name. Path shorthand is the canonical module
+    paths in the order given. A `--select` selection adds `select`, since
+    stored definitions evaluate differently under another selection."""
     if isinstance(target, targets.FlakeTarget):
-        return {"source": "flake", "ref": target.ref, "name": target.attr}
-    if isinstance(target, targets.FileTarget):
-        return {"source": "target-file", "file": str(target.path), "name": target.attr}
-    if isinstance(target, targets.PathsTarget):
-        return {"source": "path-shorthand", "paths": [str(p) for p in target.paths]}
-    raise TypeError(target)
+        if target.path is not None:
+            out = {"source": "flake", "ref": target.ref, "attrPath": list(target.path)}
+        else:
+            out = {"source": "flake", "ref": target.ref, "name": target.attr}
+    elif isinstance(target, targets.FileTarget):
+        out = {"source": "target-file", "file": str(target.path), "name": target.attr}
+    elif isinstance(target, targets.PathsTarget):
+        out = {"source": "path-shorthand", "paths": [str(p) for p in target.paths]}
+    else:
+        raise TypeError(target)
+    if target.select is not None:
+        out["select"] = [list(prefix) for prefix in target.select]
+    return out
 
 
 def target_json(target: targets.Target) -> dict:
@@ -83,12 +92,22 @@ def target_json(target: targets.Target) -> dict:
 def from_identity(data: dict) -> targets.Target:
     """The target that a stored identity names, read again."""
     source = data.get("source")
+    select = data.get("select")
+    select = None if select is None else tuple(tuple(prefix) for prefix in select)
     if source == "flake":
-        return targets.from_flake(f"{data['ref']}#{data['name']}")
+        if "attrPath" in data:
+            path = tuple(data["attrPath"])
+            # A path of one name is quoted, since a bare name would read
+            # `evalancheTargets.<name>`.
+            fragment = (
+                targets.nix_string(path[0]) if len(path) == 1 else targets.show_attr_path(path)
+            )
+            return targets.from_flake(f"{data['ref']}#{fragment}", select)
+        return targets.from_flake(f"{data['ref']}#{data['name']}", select)
     if source == "target-file":
-        return targets.from_file(data["file"], data["name"])
+        return targets.from_file(data["file"], data["name"], select)
     if source == "path-shorthand":
-        return targets.from_paths(list(data["paths"]))
+        return targets.from_paths(list(data["paths"]), select)
     raise CorpusError(f"unknown target source `{source}`")
 
 

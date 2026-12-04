@@ -43,9 +43,9 @@ nix develop -c evalanche --version
 
 ## Targets
 
-A target is an attrset with the attributes `kind`, `modules`, `lib`,
-`libRoot`, `specialArgs`, `class`, `hints` and `budget`, evaluated with
-`lib.evalModules`. Only `modules` is required. `kind` defaults to
+A target of the default kind `"modules"` is an attrset with the attributes
+`kind`, `modules`, `lib`, `libRoot`, `specialArgs`, `class`, `hints` and
+`budget`, evaluated with `lib.evalModules`. Only `modules` is required. `kind` defaults to
 `"modules"`, `specialArgs` and `hints` to `{ }`, and `class` to `null`. Any
 other attribute is a target error. A target that omits `lib` gets
 `inputs.nixpkgs.lib` when it comes from a flake with a `nixpkgs` input, and
@@ -54,13 +54,27 @@ to the path of its `lib` directory, for a `lib` that evalanche cannot locate
 itself. `budget = { maxExamples ? null; timeBudget ? null; }`
 sets the run budget of the target.
 
-The target argument takes three forms.
+A target of kind `"configuration"` fuzzes part of an existing `evalModules`
+result, such as a NixOS configuration:
+`{ kind = "configuration"; configuration; options; hints ? { }; budget ? null; libRoot ? null; }`.
+`options` is the option selection, a list of option-path prefixes such as
+`[ [ "services" "nginx" ] ]`. [docs/configuration.md](docs/configuration.md)
+describes the kind.
+
+The target argument takes four forms.
 
 ```
 evalanche fuzz .#name                 # evalancheTargets.name of a flake
+evalanche fuzz .#nixosConfigurations.web --select services.nginx
+                                      # an attribute path of a flake
 evalanche fuzz -f targets.nix name    # an attrset of targets in a file
 evalanche fuzz a.nix b.nix            # module paths, with the pinned lib
 ```
+
+`--select PATH` limits generation and evaluation to the options under
+`PATH`, written as `lib.showOption` prints it, and replaces the `options` of
+a configuration target. It repeats, and a configuration at an attribute path
+needs it.
 
 `evalanche list` prints the target names of the flake in the current
 directory, or of `FLAKEREF` or `-f FILE`. With `--json` it prints an array of
@@ -128,6 +142,12 @@ evaluators.
 `tests/test_invalid.py` fuzzes the fixtures in `tests/fixtures/invalid` in
 invalid mode, among them a module whose type checks are too loose, and runs
 the reproducers of the near misses it accepts.
+
+`tests/test_configuration.py` fuzzes `configuration` targets built from the
+modules in `tests/fixtures/configuration`, a dotted fragment of a flake whose
+`nixpkgs` input is the pinned source, and a NixOS configuration from that
+source, which takes about 3 s per evaluation. It runs a reproducer under both
+evaluators and needs no network.
 
 `tests/test_hints.py` loads the hint fixtures in `tests/fixtures/hints`,
 checks every load error, fuzzes with and without hints, and runs the

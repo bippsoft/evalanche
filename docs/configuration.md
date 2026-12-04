@@ -1,0 +1,151 @@
+# Configuration targets
+
+A `configuration` target fuzzes part of an existing `evalModules` result, such
+as `nixosConfigurations.<name>`. The kind was settled in #15 and built in #25,
+which also added `--select` and the forcing rule for derivations. Option
+selection beyond root prefixes, `exclude` and the `outsideSelection` hint
+field belong to #26.
+
+## Fields
+
+```nix
+{
+  kind = "configuration";
+  configuration = nixosConfigurations.web;
+  options = [ [ "services" "nginx" ] ];
+  hints ? { };
+  budget ? null;
+  libRoot ? null;
+}
+```
+
+- **`configuration`**: an `evalModules` result. evalanche checks that it has
+  `extendModules` and evaluates `configuration.extendModules { modules = [ probe ] ++ generated; }`.
+- **`options`**: the option selection, a non-empty list of option-path
+  prefixes, each a non-empty list of strings. It is required, since NixOS,
+  home-manager and flake-parts each declare hundreds of options.
+- **`hints`**, **`budget`** and **`libRoot`**: as on a `modules` target.
+
+`lib`, `specialArgs`, `class` and `modules` are target errors, since the
+configuration already fixes them. `exclude` is a target error until #26 adds
+it. Any other attribute is a target error as well.
+
+## The probe module
+
+evalanche adds a probe module with `extendModules`, which sets
+`_module.args.evalancheLib` to the `lib` the configuration passes its modules.
+Loading reads `lib.version` and the lib root from it, so the report shows the
+lib source `configuration`. Every evaluation adds the same module, and the
+assertion check takes `lib.asserts.checkAssertWarn` from it.
+
+## Option selection
+
+A selection prefix names a root option or a set of options. It stops at the
+first option it reaches, so it never crosses into an option value. A prefix
+that names nothing in the option tree is a target error at loading, which
+names the prefix in `lib.showOption` form.
+
+`--select PATH` replaces the `options` attribute. It is repeatable, works on
+`fuzz`, `schema` and `replay`, and takes the `lib.showOption` form, with a
+name holding a dot or a space in double quotes, as in
+`services.nginx.virtualHosts."example.org"`. `<name>` and `*` steps are a
+usage error, since they name parts of an option value. `--select` also works
+on a `modules` target, which keeps all options without it.
+
+The selection limits three things.
+
+- **Export**: the exporter walks only the selected subtrees, so generation
+  draws only selected options.
+- **Evaluation**: the evaluation keeps every option under the selection
+  whose `isDefined` holds, which is any option with a definition or a
+  default, and reads it from the configuration at its path. An option whose
+  `isDefined` is false is left out, since reading it throws by design. In
+  the pinned nixpkgs `mkRemovedOptionModule` declares
+  `services.nginx.stateDir` with no default and an `apply` that throws, so
+  plain forcing of `services.nginx` fails on every configuration, including
+  the baseline. An option without a default that nothing defines throws the
+  same way. A default that throws is still forced, and so is a generated
+  definition of a removed option, which then fails its `apply` or its
+  assertion.
+- **Assertions**: when the configuration declares `options.assertions`,
+  every evaluation checks `config.assertions` with `checkAssertWarn`, which
+  forces whatever the assertions read, inside the selection or not. Loading
+  reads the declaration, so a selection without `assertions` still checks
+  them.
+
+The report prints the selection on a `selection` line after the target, and
+the JSON report has `target.select` and `target.selectSource`, which is
+`field` for the `options` attribute and `flag` for `--select`.
+
+## Forcing
+
+Every property forces values the same way, by `src/evalanche/force.nix`.
+The evaluation replaces each derivation with its `outPath` and does not
+descend into it, and drops `_module` at every level. `valid-input` then
+prints the result with `--strict`, and `merge` and `differential` print it
+with `--json` through the success walker, which prints a derivation as its
+`outPath` too. This applies to `modules` targets as well. Inside a
+selection, only options whose `isDefined` holds are forced, as the
+evaluation rule under option selection describes.
+
+Plain `--strict` forces every attribute of a derivation. On a NixOS
+`services.nginx` subtree, which holds the `nginx` package, it ran 15 s and
+reached 2.5 GB before CppNix 2.36.0 stopped abnormally, while
+`services.nginx.package.outPath` alone took 1 s and 250 MB.
+
+Forcing `outPath` instantiates the derivation, which writes `.drv` files
+into the private store of the evaluator. A NixOS selection with a package
+option therefore needs the nixpkgs source in the private store. A flake
+target seeds its `nixpkgs` input, and a target file seeds the pinned lib
+source when the schema has a `package` option, as [fuzzing.md](fuzzing.md)
+describes.
+
+## Dotted flake fragments
+
+`FLAKEREF#name` without a dot reads `evalancheTargets.<name>`, as before. A
+fragment with a dot, or a quoted name, is an attribute path of the flake.
+
+- A value with `_type = "configuration"` is wrapped as
+  `{ kind = "configuration"; configuration = value; }` and needs `--select`.
+- An attrset with `kind` is read as a target of that kind. A `modules`
+  target there gets the same default `lib` as one under `evalancheTargets`.
+- Anything else is a target error that names the type found. A missing
+  attribute is a target error that names the path.
+
+```
+evalanche fuzz .#nixosConfigurations.web --select services.nginx
+evalanche schema .#legacyPackages.x86_64-linux.evalancheTargets.web
+```
+
+## Corpus identity
+
+A dotted fragment's identity holds `attrPath` in place of `name`. A
+selection from `--select` adds `select` to the identity of any target, since
+stored definitions evaluate differently under another selection. The
+`options` attribute of a target is part of the target, like its `modules`,
+and does not enter the identity. `replay --target TARGET --select PATH`
+finds the entries of a run with that selection, and `replay` without
+`--target` replays every target with its stored selection. `--select`
+without `--target` is a usage error.
+
+## Reproducers
+
+A reproducer of a configuration target binds `target` to the target attrset,
+or to `{ configuration = ...; }` for a configuration at a dotted fragment.
+It extends the configuration with the probe module and the generated
+modules, inlines `force.nix` as `forcing`, and returns
+`forcing.force (forcing.select result.options [ ... ] checked)`. Reproducers
+of `modules` targets inline `forcing` too and force through it.
+
+## Cost
+
+These figures come from an aarch64-darwin host with the pinned evaluators.
+
+- A NixOS configuration with nginx enabled took 2.5 to 2.9 s for its
+  baseline, which checks every assertion. The derived limits were a 26 to
+  29 s timeout and a `1344M` heap cap. At `--jobs 2` a run of 30 examples
+  over the whole `services.nginx` subtree took 5 min 26 s with shrinking.
+- A flake target seeds the flake and its `nixpkgs` input, which took 17 to
+  24 s for each evaluator, both at once.
+- The default job count divides 60 percent of available memory by the heap
+  cap, so a `1344M` cap gives about 9 jobs with 20 GiB free.

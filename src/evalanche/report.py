@@ -418,6 +418,7 @@ def human(context: Context) -> str:
         "",
         f"target      {loaded.name} (kind {loaded.kind}, {SOURCES[loaded.source]})",
         *([f"ref         {loaded.flake_ref}"] if loaded.flake_ref else []),
+        *([f"selection   {select_line(loaded)}"] if loaded.select is not None else []),
         f"root        {loaded.root}",
         f"lib         {context.lib_line()}",
         f"evaluators  {context.evaluator('cppnix')}, {context.evaluator('lix')}",
@@ -483,6 +484,13 @@ def human(context: Context) -> str:
         lines.append("run a reproducer with the command on its `run` line")
     lines.append(f"exit {context.exit}")
     return "\n".join(lines) + "\n"
+
+
+def select_line(loaded) -> str:
+    """The option selection in `lib.showOption` form and its source."""
+    paths = ", ".join(targets.show_attr_path(prefix) for prefix in loaded.select)
+    source = "--select" if loaded.select_source == "flag" else "options attribute"
+    return f"{paths} ({source})"
 
 
 def corpus_line(context: Context) -> str:
@@ -742,6 +750,8 @@ def to_json(context: Context) -> dict:
             "source": loaded.source,
             "ref": loaded.flake_ref,
             "root": loaded.root,
+            "select": None if loaded.select is None else [list(p) for p in loaded.select],
+            "selectSource": loaded.select_source,
         },
         "lib": {
             "version": loaded.lib_version,

@@ -4,7 +4,7 @@ import json
 import os
 import re
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -64,13 +64,21 @@ class FileSource(Source):
     path: Path
 
 
+Selection = tuple[tuple[str, ...], ...]
+
+
 @dataclass(frozen=True)
 class Target:
-    """A target before loading. `expression` yields the normalised attrset."""
+    """A target before loading. `expression` yields the normalised attrset.
+
+    `select` is the option selection given with `--select`, a tuple of
+    option-path prefixes, or None when the flag is not given.
+    """
 
     name: str
     expression: str
     flakes: bool
+    select: Selection | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -90,16 +98,23 @@ class FileTarget(Target):
 
 @dataclass(frozen=True)
 class FlakeTarget(Target):
-    """A flake target, which can be read again from another flake ref."""
+    """A flake target, which can be read again from another flake ref.
+
+    `attr` is the fragment after `#`. `path` is None for `evalancheTargets`
+    and the attribute path of a dotted fragment.
+    """
 
     label: str
     ref: str
     attr: str
+    path: tuple[str, ...] | None = field(default=None, kw_only=True)
 
     def at(self, ref: str) -> "FlakeTarget":
         """The same target read from `ref`."""
         return replace(
-            self, ref=ref, expression=flake_target_expression(self.label, ref, self.attr)
+            self,
+            ref=ref,
+            expression=flake_target_expression(self.label, ref, self.attr, self.path, self.select),
         )
 
 
@@ -133,6 +148,14 @@ class LoadedTarget:
     `budget` is the target budget with the keys `maxExamples` and
     `timeBudget`, either of which may be None, or None when the target
     declares none.
+
+    `select` is the option selection in effect, or None for every option.
+    `select_source` is `flag` for `--select`, `field` for the `options`
+    attribute of a `configuration` target, and None without a selection.
+    `assertions` tells whether the target declares `options.assertions`,
+    which every evaluation then checks. It is None for a `modules` target
+    without a selection, whose loading does not evaluate the modules, and
+    `declares_assertions` reads the schema then.
     """
 
     target: Target
@@ -147,6 +170,15 @@ class LoadedTarget:
     lib_root_source: str | None
     seed: tuple[str, ...] = ()
     budget: dict | None = None
+    select: Selection | None = None
+    select_source: str | None = None
+    assertions: bool | None = None
+
+    def declares_assertions(self, schema: dict) -> bool:
+        """Whether every evaluation checks `config.assertions`."""
+        if self.assertions is not None:
+            return self.assertions
+        return any(o["path"] == ["assertions"] for o in schema["options"])
 
     @property
     def name(self) -> str:
@@ -191,44 +223,121 @@ def file_source(file: str) -> FileSource:
     return FileSource(label=file, flakes=False, path=path)
 
 
-def from_flake(reference: str) -> Target:
+def nix_select(select: Selection | None) -> str:
+    """A selection as a Nix list of lists of strings, or `null`."""
+    if select is None:
+        return "null"
+    prefixes = " ".join(
+        "[ " + " ".join(nix_string(name) for name in prefix) + " ]" for prefix in select
+    )
+    return f"[ {prefixes} ]"
+
+
+def parse_attr_path(text: str, what: str) -> tuple[str, ...]:
+    """A dotted attribute path in `lib.showOption` form. A name with a dot
+    or a space is written in double quotes, as in `a."b.c"`."""
+    names: list[str] = []
+    i = 0
+    while True:
+        if text.startswith('"', i):
+            end = i + 1
+            name = ""
+            while end < len(text) and text[end] != '"':
+                if text[end] == "\\" and end + 1 < len(text):
+                    end += 1
+                name += text[end]
+                end += 1
+            if end >= len(text):
+                raise UsageError(f"{what} `{text}` has an unterminated quote")
+            i = end + 1
+        else:
+            end = text.find(".", i)
+            end = len(text) if end < 0 else end
+            name = text[i:end]
+            if name == "" or '"' in name:
+                raise UsageError(f"{what} `{text}` has an empty or malformed name")
+            i = end
+        names.append(name)
+        if i == len(text):
+            return tuple(names)
+        if text[i] != ".":
+            raise UsageError(f"{what} `{text}` has text after a quoted name")
+        i += 1
+
+
+def show_attr_path(path: tuple[str, ...]) -> str:
+    """The `lib.showOption` form of an attribute path."""
+    return ".".join(
+        name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_'-]*", name) else nix_string(name)
+        for name in path
+    )
+
+
+def parse_select(values: list[str] | None) -> Selection | None:
+    """The `--select PATH` values as a selection, or None without any. A
+    path names a root option or a set of options, so `<name>` and `*`
+    steps, which name parts of an option value, are refused."""
+    if not values:
+        return None
+    out = []
+    for value in values:
+        path = parse_attr_path(value, "`--select`")
+        for name in path:
+            if name in ("<name>", "*"):
+                raise UsageError(
+                    f"`--select {value}` takes a path from the option root, without `{name}` steps"
+                )
+        out.append(path)
+    return tuple(dict.fromkeys(out))
+
+
+def from_flake(reference: str, select: Selection | None = None) -> Target:
+    """`FLAKEREF#name` reads `evalancheTargets.<name>`. A fragment with a
+    dot is an attribute path, whose value is a configuration or a target."""
     ref, _, name = reference.partition("#")
     if name == "":
         raise UsageError(f"`{reference}` names no target after `#`")
-    if "." in name:
-        raise UsageError(
-            f"`{reference}` is an attribute path. Only `FLAKEREF#name` for "
-            "`evalancheTargets.<name>` is supported."
-        )
+    path = parse_attr_path(name, "attribute path") if "." in name or '"' in name else None
     source = flake_source(ref)
     return FlakeTarget(
         name=reference,
-        expression=flake_target_expression(source.label, source.ref, name),
+        expression=flake_target_expression(source.label, source.ref, name, path, select),
         flakes=True,
         label=source.label,
         ref=source.ref,
         attr=name,
+        path=path,
+        select=select,
     )
 
 
-def flake_target_expression(label: str, ref: str, name: str) -> str:
+def flake_target_expression(
+    label: str, ref: str, name: str, path: tuple[str, ...] | None = None, select: Selection | None = None
+) -> str:
+    flake = f"(builtins.getFlake {nix_string(ref)})"
+    if path is None:
+        return (
+            f"({loader()}.fromFlake {nix_string(label)} {flake} {nix_string(name)} "
+            f"{nix_select(select)})"
+        )
+    attr_path = "[ " + " ".join(nix_string(n) for n in path) + " ]"
     return (
-        f"({loader()}.fromFlake {nix_string(label)} "
-        f"(builtins.getFlake {nix_string(ref)}) {nix_string(name)})"
+        f"({loader()}.fromFlakePath {nix_string(label)} {flake} {attr_path} "
+        f"{nix_select(select)})"
     )
 
 
-def from_file(file: str, name: str) -> Target:
+def from_file(file: str, name: str, select: Selection | None = None) -> Target:
     source = file_source(file)
     expression = (
-        f"({loader()}.fromFile {nix_path(source.path)} {nix_string(name)})"
+        f"({loader()}.fromFile {nix_path(source.path)} {nix_string(name)} {nix_select(select)})"
     )
     return FileTarget(
-        name=name, expression=expression, flakes=False, path=source.path, attr=name
+        name=name, expression=expression, flakes=False, path=source.path, attr=name, select=select
     )
 
 
-def from_paths(paths: list[str]) -> Target:
+def from_paths(paths: list[str], select: Selection | None = None) -> Target:
     resolved = []
     for path in paths:
         absolute = Path(path).expanduser().resolve()
@@ -237,25 +346,28 @@ def from_paths(paths: list[str]) -> Target:
         resolved.append(absolute)
     name = " ".join(paths)
     modules = " ".join(nix_path(path) for path in resolved)
-    expression = f"({loader()}.fromPaths {nix_string(name)} [ {modules} ])"
+    expression = f"({loader()}.fromPaths {nix_string(name)} [ {modules} ] {nix_select(select)})"
     return PathsTarget(
-        name=name, expression=expression, flakes=False, paths=tuple(resolved)
+        name=name, expression=expression, flakes=False, paths=tuple(resolved), select=select
     )
 
 
-def from_arguments(positional: list[str], file: str | None) -> Target:
-    """Read the positional target forms of `fuzz` and `schema`."""
+def from_arguments(
+    positional: list[str], file: str | None, select: Selection | None = None
+) -> Target:
+    """Read the positional target forms of `fuzz` and `schema`, with the
+    `--select` selection."""
     if not positional:
         raise UsageError("no target given")
     if file is not None:
         if len(positional) != 1:
             raise UsageError("`-f FILE` takes exactly one target name")
-        return from_file(file, positional[0])
+        return from_file(file, positional[0], select)
     if any("#" in value for value in positional):
         if len(positional) != 1:
             raise UsageError("`FLAKEREF#name` takes no other arguments")
-        return from_flake(positional[0])
-    return from_paths(positional)
+        return from_flake(positional[0], select)
+    return from_paths(positional, select)
 
 
 def error_message(stderr: str) -> str:
@@ -488,6 +600,9 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         lib_root_source=info["libRootSource"],
         seed=seed,
         budget=info["budget"],
+        select=None if info["select"] is None else tuple(tuple(p) for p in info["select"]),
+        select_source=info["selectSource"],
+        assertions=info["assertions"],
     )
 
 

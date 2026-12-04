@@ -1,4 +1,7 @@
-# Export the option tree of a `modules` target as JSON-safe data.
+# Export the option tree of a target as JSON-safe data. A `modules` target
+# is `{ kind ? "modules"; modules; lib; specialArgs ? { }; class ? null; }`
+# and a `configuration` target is `{ kind = "configuration"; configuration; lib; }`,
+# where `configuration` is an `evalModules` result.
 #
 # Every distinct type node is emitted once in `types` under an id and is
 # referenced by that id. The id hashes the node unrolled until it repeats an
@@ -38,33 +41,53 @@ let
     typeOf
     ;
 
+  configurationKind = (target.kind or "modules") == "configuration";
+
   checkTarget =
     let
-      known = [
-        "kind"
-        "modules"
-        "lib"
-        "specialArgs"
-        "class"
-      ];
+      known =
+        if configurationKind then
+          [
+            "kind"
+            "configuration"
+            "lib"
+          ]
+        else
+          [
+            "kind"
+            "modules"
+            "lib"
+            "specialArgs"
+            "class"
+          ];
       unknown = filter (n: !(lib.elem n known)) (attrNames target);
     in
     if unknown != [ ] then
       throw "target has unknown attribute `${head unknown}'"
-    else if (target.kind or "modules") != "modules" then
+    else if
+      !(lib.elem (target.kind or "modules") [
+        "modules"
+        "configuration"
+      ])
+    then
       throw "target kind `${target.kind}' is not supported"
     else
       true;
 
-  # `class` is passed only when set, as `targets.nix` does, so that a `lib`
-  # without the argument still works.
-  ev = lib.evalModules (
-    {
-      inherit (target) modules;
-      specialArgs = target.specialArgs or { };
-    }
-    // lib.optionalAttrs ((target.class or null) != null) { inherit (target) class; }
-  );
+  # A `configuration` target is an `evalModules` result already. A `modules`
+  # target passes `class` only when set, as `targets.nix` does, so that a
+  # `lib` without the argument still works.
+  ev =
+    if configurationKind then
+      target.configuration
+    else
+      lib.evalModules (
+        {
+          inherit (target) modules;
+          specialArgs = target.specialArgs or { };
+        }
+        // lib.optionalAttrs ((target.class or null) != null) { inherit (target) class; }
+      );
 
   isScalar =
     v:

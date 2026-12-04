@@ -385,6 +385,48 @@
                 touch $out
               '';
 
+          # Fuzz `configuration` targets, dotted fragments and `--select`
+          # under both evaluators, and run a reproducer. The targets are
+          # `evalModules` results built with the pinned lib, and one is a
+          # NixOS configuration from the pinned nixpkgs source, so nothing
+          # is downloaded. A dotted fragment locks a flake whose `nixpkgs`
+          # input is that source.
+          configuration =
+            pkgs.runCommand "evalanche-configuration"
+              {
+                nativeBuildInputs = [
+                  evalanche
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./tests/test_configuration.py
+                    ./tests/fixtures/configuration
+                    ./tests/reproduce.py
+                  ];
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                cp -r $src/tests tests
+                chmod -R u+w tests
+                export HOME=$TMPDIR/home
+                export NIX_STORE_DIR=$TMPDIR/store
+                export NIX_STATE_DIR=$TMPDIR/state
+                export NIX_LOG_DIR=$TMPDIR/log
+                export NIX_CONF_DIR=$TMPDIR/conf
+                mkdir -p $HOME $NIX_CONF_DIR
+                printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
+                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
+                  store add --mode nar --name source ${nixpkgs}
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_configuration.py
+                touch $out
+              '';
+
           # Draw generated modules for every fixture schema and check under
           # both evaluators that each value passes its type. The evaluations
           # read the host store and need only a state directory of their own.

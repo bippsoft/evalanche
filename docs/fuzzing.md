@@ -34,7 +34,10 @@ A run has four stages.
    other than `success` is a target error with exit 2. When the target
    declares `options.assertions`, the evaluation checks them with
    `lib.asserts.checkAssertWarn`, so a failed assertion also fails the
-   baseline.
+   baseline. Every evaluation forces the forced value of `force.nix`, which
+   replaces each derivation with its `outPath` and keeps only the option
+   selection when there is one, as [configuration.md](configuration.md)
+   describes.
 2. The schema is exported, the coverage list is printed, and `--strict`
    stops here with exit 3 when the list has an entry.
 3. Generated modules are evaluated under CppNix until the run budget stops
@@ -401,7 +404,9 @@ appeared.
 
 A reproducer binds `target`, binds the generated modules with their `_file`
 names, and evaluates the configuration without `_module`, with
-`checkAssertWarn` when the target declares assertions. The `run` line is the
+`checkAssertWarn` when the target declares assertions. It inlines
+`force.nix` as `forcing` and returns the forced value, cut to the selection
+when there is one. The `run` line is the
 isolated command from #39 with the nine fixed settings and the user
 overrides, and the `plain` line reads the host configuration. The `run`
 line evaluates in a new private store,
@@ -424,7 +429,10 @@ names the one that applies, such as `timeout after 10 s` or `output-limit at
   the `run` line downloads it into its new store.
 - **Target file**: `(import /abs/targets.nix).<name>`, with the pinned lib
   as fallback when the target sets no `lib`.
-- **Flake target**: `(builtins.getFlake "<ref>").evalancheTargets.<name>`. A
+- **Configuration target**: the configuration extended with the probe module
+  and the generated modules, with `checkAssertWarn` taken from the probe.
+- **Flake target**: `(builtins.getFlake "<ref>").evalancheTargets.<name>`,
+  or the attribute path of a dotted fragment. A
   local ref is the absolute canonical path. A remote ref is the locked
   original ref, such as `github:owner/repo/<rev>?narHash=...`, which the
   report also prints on its `ref` line and as `target.ref`.

@@ -1,8 +1,9 @@
 # Glossary
 
 Terms used in the evalanche issues and documentation. Each entry links to the
-issue comment where the term was settled. Configuration targets and option
-selection arrive in M2.
+issue comment where the term was settled. Configuration targets and root
+option selection were built in [#25][i25], and the rest of option selection
+arrives with [#26][i26].
 
 [c14]: https://github.com/bippsoft/evalanche/issues/14#issuecomment-7244564025
 [c15a]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225554488
@@ -21,6 +22,8 @@ selection arrive in M2.
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
 [c53]: https://github.com/bippsoft/evalanche/issues/53#issuecomment-7250054049
+[i25]: https://github.com/bippsoft/evalanche/issues/25
+[i26]: https://github.com/bippsoft/evalanche/issues/26
 [i35]: https://github.com/bippsoft/evalanche/issues/35
 [i42]: https://github.com/bippsoft/evalanche/issues/42
 [i43]: https://github.com/bippsoft/evalanche/issues/43
@@ -113,8 +116,9 @@ exception, since it fetches. Settled in [#39][c39].
 
 A target of kind `"configuration"` that extends an existing `evalModules`
 result with `extendModules`. It covers `nixosConfigurations.<name>`,
-home-manager configurations and flake-parts. This kind arrives in M2. Settled
-in [#15][c15b].
+home-manager configurations and flake-parts. Its fields are `kind`,
+`configuration`, `options`, `hints`, `budget` and `libRoot`. Settled in
+[#15][c15b] and built in [#25][i25].
 
 ## Constraint mismatch
 
@@ -211,6 +215,13 @@ unique within a target's corpus directory. Settled in [#20][c20].
 The Nix expression of a known divergence that the `divergences` flake check
 runs under both pinned evaluators. Settled in [#21][c21].
 
+## Dotted fragment
+
+A `FLAKEREF#a.b` fragment with a dot, read as an attribute path of the flake.
+A configuration there is wrapped as a configuration target and needs
+`--select`, and an attrset with `kind` is read as a target. Settled in
+[#15][c15b] and built in [#25][i25].
+
 ## Edge value
 
 A value drawn with extra weight because target code often mishandles it.
@@ -302,6 +313,13 @@ Settled in [#17][c17]. Every file holds the fixture content, as settled in
 
 `<fixture>` in stored definitions, replaced by the corpus fixture on replay.
 Settled in [#20][c20].
+
+## Forced value
+
+What an evaluation forces, built by `force.nix`: the configuration without
+`_module` at any level, cut to the options of the selection whose
+`isDefined` holds, with each derivation replaced by its `outPath`. Every
+property and every target kind forces it. Built in [#25][i25].
 
 ## Fuzz check budget
 
@@ -521,10 +539,12 @@ list from [#45][i45].
 
 ## Option selection
 
-The `options` and `exclude` prefixes that limit generation and export to part
-of the option tree. Each prefix is a list of strings such as
-`[ "services" "nginx" ]`, and the `--option` and `--exclude` flags override the
-fields. Option selection arrives in M2. Settled in [#15][c15b].
+The `options` and `exclude` prefixes that limit generation, export and the
+forced value to part of the option tree. Each prefix is a list of strings such
+as `[ "services" "nginx" ]`, and the `--select` and `--exclude` flags override
+the fields, since `--option` was already the user override. Settled in
+[#15][c15b]. Root prefixes, the `options` field and `--select` were built in
+[#25][i25], and `exclude` arrives with [#26][i26].
 
 ## Order-independent position
 
@@ -612,7 +632,9 @@ where metadata cannot tell two types apart. Settled in [#23][c23].
 ## Probe module
 
 A module that evalanche adds with `extendModules` to read values such as
-`lib.version` from a configuration. Settled in [#15][c15b].
+`lib.version` from a configuration. It sets `_module.args.evalancheLib`, and
+every evaluation of a configuration target adds it. Settled in [#15][c15b]
+and built in [#25][i25].
 
 ## Probe-only entry
 
@@ -849,8 +871,8 @@ sha256 over its canonical identity. Settled in [#20][c20].
 ## Target kind
 
 The value of a target's `kind` attribute, which selects its fields and how it
-is evaluated. M1 has only `"modules"`, and M2 adds `"configuration"`. Settled
-in [#15][c15a].
+is evaluated. The kinds are `"modules"` and `"configuration"`. Settled
+in [#15][c15a] and [#15][c15b].
 
 ## Target root
 

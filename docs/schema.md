@@ -1,6 +1,6 @@
 # Option schema
 
-`src/evalanche/schema.nix` turns the option tree of a `modules` target into
+`src/evalanche/schema.nix` turns the option tree of a target into
 JSON. The generator reads this JSON to choose a strategy for each option, and
 `evalanche schema TARGET` prints it. The exporter was settled in #13 against
 nixpkgs `2786a2a` and gives byte-identical output on CppNix 2.36.0 and Lix
@@ -15,6 +15,7 @@ on stdout.
 evalanche schema module.nix
 evalanche schema -f targets.nix name
 evalanche schema --fingerprint-depth 4 .#name
+evalanche schema .#nixosConfigurations.web --select services.nginx
 ```
 
 It loads the target with `src/evalanche/targets.nix` and runs the exporter
@@ -24,7 +25,10 @@ exits with code `2`. The export does not evaluate `config`, so a target whose
 baseline evaluation fails can still export.
 
 The exporter can also be run directly. It takes the target attrset from #15
-and two optional arguments.
+and two optional arguments. A `modules` target is
+`{ modules; lib; specialArgs ? { }; class ? null; }`, and a `configuration`
+target is `{ kind = "configuration"; configuration; lib; }`, whose option tree
+is that of the `evalModules` result in `configuration`.
 
 ```
 nix-instantiate --eval --strict --json -E \
@@ -36,8 +40,8 @@ nix-instantiate --eval --strict --json -E \
 - **`select`**, default `null`: a list of option-path prefixes such as
   `[ [ "services" "nginx" ] ]`. Only the selected subtrees are forced. A prefix
   stops at an option or at an attrset of options and does not reach into a
-  type. Option selection in #26 builds on this, and the command line has no
-  flag for it yet.
+  type. `evalanche schema` passes the target's selection, from the `options`
+  attribute of a configuration target or from `--select`.
 
 `tests/schema/run.sh` exports every fixture in `tests/schema/fixtures/` under
 both pinned evaluators, compares the two outputs, and compares each with

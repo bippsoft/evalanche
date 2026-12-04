@@ -161,6 +161,16 @@ def parser() -> argparse.ArgumentParser:
         help="pass a Nix setting to both evaluators after the fixed settings, repeatable",
     )
 
+    select_flag = argparse.ArgumentParser(add_help=False)
+    select_flag.add_argument(
+        "--select",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="fuzz only the options under PATH, such as services.nginx, repeatable, "
+        "replaces the `options` of a configuration target",
+    )
+
     corpus_flags = argparse.ArgumentParser(add_help=False)
     corpus_choice = corpus_flags.add_mutually_exclusive_group()
     corpus_choice.add_argument(
@@ -268,6 +278,7 @@ def parser() -> argparse.ArgumentParser:
         "fuzz",
         parents=[
             target_args,
+            select_flag,
             evaluator_flags,
             option_flag,
             run_flags,
@@ -309,7 +320,15 @@ def parser() -> argparse.ArgumentParser:
     )
     replay_parser = commands.add_parser(
         "replay",
-        parents=[evaluator_flags, option_flag, limit_flags, hint_flags, corpus_flags, json_flag],
+        parents=[
+            evaluator_flags,
+            option_flag,
+            select_flag,
+            limit_flags,
+            hint_flags,
+            corpus_flags,
+            json_flag,
+        ],
         help="replay recorded failures",
     )
     replay_parser.add_argument(
@@ -345,7 +364,7 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "schema",
-        parents=[target_args, evaluator_flags, option_flag, schema_flags],
+        parents=[target_args, select_flag, evaluator_flags, option_flag, schema_flags],
         help="print the option tree of a target as JSON",
     )
     return top
@@ -428,13 +447,15 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     loops = list(dict.fromkeys(name.split(".", 1)[0] for name in properties))
     relations = merge.relations(properties)
     options = user_options(args)
-    target = targets.from_arguments(args.target, args.file)
+    target = targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
     chosen = evaluators(args)
     loaded = targets.load(chosen[0], target)
     print(
         f"target {loaded.name}: kind {loaded.kind}, lib {describe_lib(loaded)}",
         file=sys.stderr,
     )
+    if loaded.select is not None:
+        print(f"selection: {report.select_line(loaded)}", file=sys.stderr)
     cppnix = evaluator(args, CPPNIX.name)
     # Hints are read and checked before the baseline, so a load error
     # exits 2 first. The checks need the schema, which is otherwise
@@ -490,7 +511,7 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     print(f"jobs: {jobs.describe()}", file=sys.stderr)
     run_seed = args.seed if args.seed is not None else fuzz.new_seed()
     versions = {e.name: report.version_number(e.version()) for e in chosen}
-    assertions = any(o["path"] == ["assertions"] for o in schema["options"])
+    assertions = loaded.declares_assertions(schema)
     store = None if args.no_corpus else corpus.Corpus.at(args.corpus)
     key = corpus.target_key(target)
 
@@ -726,6 +747,10 @@ def run_replay(args: argparse.Namespace) -> int:
         raise targets.UsageError("`replay` reads the corpus, so `--no-corpus` leaves nothing to replay")
     if args.file is not None and not args.target:
         raise targets.UsageError("`-f FILE` names the target file of `--target`")
+    if args.select and not args.target:
+        raise targets.UsageError(
+            "`--select` picks the stored selection of `--target`, and each entry keeps its own otherwise"
+        )
     store = corpus.Corpus.at(args.corpus)
     selected = select_entries(store, args)
     workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-replay-")))
@@ -754,7 +779,9 @@ def select_entries(store: corpus.Corpus, args: argparse.Namespace):
     if args.target:
         # The identity, not the key, since the key's slug follows the name
         # as typed.
-        wanted = corpus.identity(targets.from_arguments(args.target, args.file))
+        wanted = corpus.identity(
+            targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
+        )
         directories = [d for d in directories if d.target.get("identity") == wanted]
     chosen: dict[str, list[corpus.Entry]] = {}
     if args.ids:
@@ -871,7 +898,7 @@ def replay_target(args, store: corpus.Corpus, directory: corpus.TargetDir, entri
             signer=replayer.signer,
             budget=budget.run_budget(None, None, None),
             jobs=jobs,
-            assertions=any(o["path"] == ["assertions"] for o in schema["options"]),
+            assertions=loaded.declares_assertions(schema),
             exit=EXIT_OK,
             hints=None if table is None else hint_set,
             corpus=[],
@@ -1016,7 +1043,7 @@ def evaluator(args: argparse.Namespace, name: str) -> Evaluator:
 
 def run_schema(args: argparse.Namespace) -> int:
     """Export the option tree of a target under CppNix and print it."""
-    target = targets.from_arguments(args.target, args.file)
+    target = targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
     cppnix = evaluator(args, CPPNIX.name)
     loaded = targets.load(cppnix, target)
     sys.stdout.write(export_schema(cppnix, loaded, args.fingerprint_depth, user_options(args)))
