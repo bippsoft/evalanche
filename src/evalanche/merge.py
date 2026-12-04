@@ -72,7 +72,7 @@ from typing import Any
 from hypothesis import reject
 from hypothesis import strategies as st
 
-from evalanche import coverage, harness, success, targets
+from evalanche import coverage, derived, harness, success, targets
 from evalanche.constraints import Constraint, IntRange, NonEmptyList, Numbers, Paths, Strings
 from evalanche.evaluators import LIX
 from evalanche.fuzz import Evaluated, Failure, Fuzzer, InternalError, SignatureFailure
@@ -1501,6 +1501,8 @@ class SideResult:
     evaluated: Evaluated
     # The parsed success value, or None.
     value: Any = None
+    # The derived values of a target with derived paths (#63), or None.
+    derived: Any = None
 
 
 @dataclass(frozen=True)
@@ -1547,6 +1549,8 @@ class MergeDetail:
     others: list[str] = field(default_factory=list)
     # The modules the reproducer evaluates for a class signature.
     reproduce: tuple[Module, ...] = ()
+    # The derived key and the value path below it of a derived mismatch.
+    derived: tuple[str, tuple] | None = None
 
 
 class MergeFuzzer(Fuzzer):
@@ -1627,10 +1631,12 @@ class MergeFuzzer(Fuzzer):
     def evaluated(self, candidate: MergeCandidate, sides: list[Evaluated]) -> MergeEvaluated:
         out = []
         for evaluated in sides:
-            value = None
+            value = values = None
             if evaluated.outcome is Outcome.SUCCESS:
-                value = success.parse(evaluated.result)
-            out.append(SideResult(evaluated, value))
+                value, values = derived.split(
+                    success.parse(evaluated.result), bool(self.loaded.derived)
+                )
+            out.append(SideResult(evaluated, value, values))
         return MergeEvaluated((out[0], out[1]))
 
     def evaluate_one(self, evaluator, candidate: MergeCandidate) -> MergeEvaluated | None:
@@ -1686,7 +1692,7 @@ class MergeFuzzer(Fuzzer):
         if a.evaluated.outcome is not b.evaluated.outcome:
             return False
         if a.evaluated.outcome is Outcome.SUCCESS:
-            return not success.differences(a.value, b.value)
+            return not success.differences(a.value, b.value) and a.derived == b.derived
         if has_message(a.evaluated.outcome, a.evaluated.result):
             return self.message(a.evaluated) == self.message(b.evaluated)
         return True
@@ -1717,6 +1723,23 @@ class MergeFuzzer(Fuzzer):
             _, concrete = placeholders.declared(tuple(names))
         return self.signer.frame_option(failing.evaluated.result), concrete, []
 
+    def violated_derived(self, evaluated: MergeEvaluated) -> tuple | None:
+        """The derived key, the value path below it and the walked
+        derivation names when both sides succeed with equal values and
+        unequal derived values, else None. Both sides evaluate in the
+        CppNix store."""
+        base, other = evaluated.sides
+        if (
+            base.evaluated.outcome is not Outcome.SUCCESS
+            or other.evaluated.outcome is not Outcome.SUCCESS
+            or base.derived is None
+            or other.derived is None
+            or success.differences(base.value, other.value)
+        ):
+            return None
+        read = self.comparer.reader(self.cppnix.name)
+        return derived.localise(base.derived, other.derived, read, read)
+
     def finding_keys(self, candidate: MergeCandidate, evaluated: MergeEvaluated) -> list[tuple]:
         base, other = evaluated.sides
         relation = candidate.case.relation
@@ -1727,8 +1750,15 @@ class MergeFuzzer(Fuzzer):
             return []
         keys = []
         if not self.agree(base, other):
-            option, _, _ = self.violated_option(evaluated)
-            keys.append((MERGE, relation, PROPERTY_VIOLATED, option))
+            found = self.violated_derived(evaluated)
+            if found is not None:
+                key, below, names = found
+                keys.append(
+                    (MERGE, relation, PROPERTY_VIOLATED, None, derived.shown(key, below), names)
+                )
+            else:
+                option, _, _ = self.violated_option(evaluated)
+                keys.append((MERGE, relation, PROPERTY_VIOLATED, option))
         if (
             base.evaluated.outcome.kind is Kind.BUG_CANDIDATE
             and base.evaluated.outcome is other.evaluated.outcome
@@ -1757,7 +1787,9 @@ class MergeFuzzer(Fuzzer):
     def note(self, key: tuple, candidate, evaluated) -> None:
         if key not in self.counts:
             self.order.append(key)
-            if key[2:3] == (PROPERTY_VIOLATED,):
+            if key[2:3] == (PROPERTY_VIOLATED,) and len(key) > 4:
+                text = f"{PROPERTY_VIOLATED}: {key[1]} at derived {key[4]}"
+            elif key[2:3] == (PROPERTY_VIOLATED,):
                 text = f"{PROPERTY_VIOLATED}: {key[1]} at {key[3] or 'no option'}"
             else:
                 text = f"{key[1]}"
@@ -1828,7 +1860,7 @@ class MergeFuzzer(Fuzzer):
 
     def signature(self, key: tuple, candidate: MergeCandidate, evaluated: MergeEvaluated) -> Signature:
         if key[2:3] == (PROPERTY_VIOLATED,):
-            return self.signer.violated(key[1], key[3])
+            return self.signer.violated(key[1], key[3], *key[4:])
         base, other = evaluated.sides
         if len(key) == 2:
             side = next(
@@ -1843,7 +1875,10 @@ class MergeFuzzer(Fuzzer):
 
     def detail(self, key, candidate: MergeCandidate, cpp: MergeEvaluated, lix: MergeEvaluated | None):
         option, concrete, others = (None, (), [])
-        if key[2:3] == (PROPERTY_VIOLATED,):
+        found = None
+        if key[2:3] == (PROPERTY_VIOLATED,) and len(key) > 4:
+            found = self.violated_derived(cpp)
+        elif key[2:3] == (PROPERTY_VIOLATED,):
             option, concrete, others = self.violated_option(cpp)
         sides = []
         for n, side in enumerate(candidate.sides):
@@ -1854,7 +1889,10 @@ class MergeFuzzer(Fuzzer):
                 result.evaluated,
                 None if lix is None else lix.sides[n].evaluated,
             )
-            if result.evaluated.outcome is Outcome.SUCCESS:
+            if result.evaluated.outcome is Outcome.SUCCESS and found is not None:
+                observed.value = success.at((result.derived or {}).get(found[0]), found[1])
+                observed.has_value = True
+            elif result.evaluated.outcome is Outcome.SUCCESS:
                 observed.value = success.at(result.value, concrete)
                 observed.has_value = True
             sides.append(observed)
@@ -1864,7 +1902,14 @@ class MergeFuzzer(Fuzzer):
                 (i for i, s in enumerate(cpp.sides) if str(s.evaluated.outcome) == key[1]), 0
             )
             reproduce = candidate.sides[index].modules
-        return MergeDetail(candidate.case.relation, sides, concrete, others, reproduce)
+        return MergeDetail(
+            candidate.case.relation,
+            sides,
+            concrete,
+            others,
+            reproduce,
+            None if found is None else (found[0], found[1]),
+        )
 
     def failures(self) -> list[Failure]:
         out: list[Failure] = []

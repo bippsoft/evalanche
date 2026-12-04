@@ -214,6 +214,13 @@ kind leaves every other id as it was, so the signature scheme stays at `2`.
   `while evaluating the option` frame of the failing side, or of the base
   side when both fail.
 - **No frame**: the option is `null`.
+- **Derived mismatch**: when both sides succeed with equal values and a
+  derived path of #63 differs, the signature has `derived` and
+  `derivation` in place of `option`, as
+  [configuration.md](configuration.md#comparison) describes. Both sides
+  evaluate in the CppNix store, so the walk reads both `.drv` files there.
+  The block reads `<path> differs between base and <label>`, followed by
+  the `derived` and `derivation` lines.
 
 When Lix gives a different class than CppNix on either side of the shrunk
 case, the cross-check of that side records a `differential` signature with
@@ -249,6 +256,10 @@ configuration, so a path prints as its text and a missing path file does
 not stop the throw. `tests/test_merge.py` checks this on both evaluators.
 A failing side fails the comparison with its own error, so the reproducer
 exits 1 under both evaluators either way.
+
+With derived paths each side evaluates to `{ value; derived; }`, and the
+reproducer selects `.value.<path>` for an option and `.derived."<path>"`
+for a derived mismatch.
 
 A class signature recorded under `merge` gets the `valid-input` form of
 reproducer over the modules of the side that hit the class.

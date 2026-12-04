@@ -59,7 +59,7 @@ from typing import Any
 from hypothesis import HealthCheck, Phase, Verbosity, given, settings
 from hypothesis.database import InMemoryExampleDatabase
 
-from evalanche import comparison, coverage, divergences, harness, hints, targets
+from evalanche import comparison, coverage, derived, divergences, harness, hints, targets
 from evalanche.budget import DEFAULT_MAX_EXAMPLES
 from evalanche.evaluators import CPPNIX, LIX, Evaluator, pinned_lib
 from evalanche.fixture import FixtureDir
@@ -417,7 +417,13 @@ class Fuzzer:
         self.expect = hints.ExpectMatcher(
             table.hints.expect if table is not None else (), self.signer, self.placeholders
         )
-        self.comparer = comparison.Comparer(self.signer, divergences.load())
+        # A `.drv` reader for each evaluator's private store, for the walk
+        # of a derived mismatch (#63).
+        self.comparer = comparison.Comparer(
+            self.signer,
+            divergences.load(),
+            {name: derived.reader(root) for name, root in stores.roots.items()},
+        )
         # Cases per known divergence id, in order of first match.
         self.matched: Counter[str] = Counter()
 

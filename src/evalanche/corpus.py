@@ -67,7 +67,11 @@ def identity(target: targets.Target) -> dict:
     and its name, or `attrPath` for a dotted fragment. A target file is its
     canonical path and its name. Path shorthand is the canonical module
     paths in the order given. A `--select` selection adds `select`, since
-    stored definitions evaluate differently under another selection."""
+    stored definitions evaluate differently under another selection.
+    `--derived` and `--no-derived` add `derived`, empty for `--no-derived`,
+    since derived paths decide whether an error inside them is reached
+    (#63). The `derived` attribute and the default stay out, as `options`
+    does."""
     if isinstance(target, targets.FlakeTarget):
         if target.path is not None:
             out = {"source": "flake", "ref": target.ref, "attrPath": list(target.path)}
@@ -81,6 +85,8 @@ def identity(target: targets.Target) -> dict:
         raise TypeError(target)
     if target.select is not None:
         out["select"] = [list(prefix) for prefix in target.select]
+    if target.derived is not None:
+        out["derived"] = [list(path) for path in target.derived]
     return out
 
 
@@ -94,6 +100,8 @@ def from_identity(data: dict) -> targets.Target:
     source = data.get("source")
     select = data.get("select")
     select = None if select is None else tuple(tuple(prefix) for prefix in select)
+    derived = data.get("derived")
+    derived = None if derived is None else tuple(tuple(path) for path in derived)
     if source == "flake":
         if "attrPath" in data:
             path = tuple(data["attrPath"])
@@ -102,12 +110,12 @@ def from_identity(data: dict) -> targets.Target:
             fragment = (
                 targets.nix_string(path[0]) if len(path) == 1 else targets.show_attr_path(path)
             )
-            return targets.from_flake(f"{data['ref']}#{fragment}", select)
-        return targets.from_flake(f"{data['ref']}#{data['name']}", select)
+            return targets.from_flake(f"{data['ref']}#{fragment}", select, derived)
+        return targets.from_flake(f"{data['ref']}#{data['name']}", select, derived)
     if source == "target-file":
-        return targets.from_file(data["file"], data["name"], select)
+        return targets.from_file(data["file"], data["name"], select, derived)
     if source == "path-shorthand":
-        return targets.from_paths(list(data["paths"]), select)
+        return targets.from_paths(list(data["paths"]), select, derived)
     raise CorpusError(f"unknown target source `{source}`")
 
 

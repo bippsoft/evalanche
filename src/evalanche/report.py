@@ -269,12 +269,16 @@ def summary(failure: Failure) -> str:
     if signature.grouping is not None:
         if signature.paths is not None:
             text = ", ".join(signature.paths) or "no options defined"
+        elif signature.derived is not None:
+            text = f"derived values differ at {signature.derived}"
         elif signature.message is None:
             text = f"values differ at {signature.option or 'no option'}"
         else:
             text = signature.message
         return f"{failure.id} {signature.outcome} for {signature.grouping}: {text}"
-    if signature.relation is not None:
+    if signature.relation is not None and signature.derived is not None:
+        text = f"{signature.relation} at derived {signature.derived}"
+    elif signature.relation is not None:
         text = f"{signature.relation} at {signature.option or 'no option'}"
     elif signature.type is not None:
         text = f"{signature.message} at {signature.option}"
@@ -296,17 +300,23 @@ def reproducer_text(context: Context, failure: Failure) -> str:
         hints=hints_line(context),
         limits=context.limits,
         fixture=fixture_line(context, failure),
+        derivation=derivation_line(failure),
     )
     if violated(failure):
         detail = failure.merge
+        path: tuple = tuple(detail.path)
+        if detail.derived is not None:
+            path = ("derived", detail.derived[0], *detail.derived[1])
+        elif context.loaded.derived:
+            path = ("value", *path)
         return reproducer.render_merge(
             header,
             context.loaded,
             [(side.side, side.modules) for side in detail.sides],
             context.assertions,
             detail.relation,
-            failure.signature.option,
-            detail.path,
+            failure.signature.derived or failure.signature.option,
+            path,
         )
     if failure.merge is not None:
         modules = failure.merge.reproduce
@@ -321,6 +331,14 @@ def reproducer_text(context: Context, failure: Failure) -> str:
     return reproducer.render(
         header, context.loaded, [failure.config], context.assertions, throw=throw
     )
+
+
+def derivation_line(failure: Failure) -> str | None:
+    """The deepest differing derivations of a derived mismatch, or None."""
+    names = failure.signature.derivation
+    if names is None:
+        return None
+    return ", ".join(names) or "<none>"
 
 
 def fixture_line(context: Context, failure: Failure) -> str | None:
@@ -419,6 +437,7 @@ def human(context: Context) -> str:
         f"target      {loaded.name} (kind {loaded.kind}, {SOURCES[loaded.source]})",
         *([f"ref         {loaded.flake_ref}"] if loaded.flake_ref else []),
         *([f"selection   {select_line(loaded)}"] if loaded.select is not None else []),
+        *([f"derived     {derived_line(loaded)}"] if shows_derived(loaded) else []),
         f"root        {loaded.root}",
         f"lib         {context.lib_line()}",
         f"evaluators  {context.evaluator('cppnix')}, {context.evaluator('lix')}",
@@ -490,6 +509,23 @@ def select_line(loaded) -> str:
     """The option selection in `lib.showOption` form and its source."""
     paths = ", ".join(targets.show_attr_path(prefix) for prefix in loaded.select)
     source = "--select" if loaded.select_source == "flag" else "options attribute"
+    return f"{paths} ({source})"
+
+
+def shows_derived(loaded) -> bool:
+    """Whether the report has a `derived` line: with derived paths, or with
+    `--no-derived`."""
+    return bool(loaded.derived) or loaded.derived_source == "flag"
+
+
+def derived_line(loaded) -> str:
+    """The derived paths in `lib.showOption` form and their source."""
+    paths = ", ".join(targets.show_attr_path(path) for path in loaded.derived) or "none"
+    source = {"flag": "--derived", "field": "derived attribute", "default": "default"}[
+        loaded.derived_source
+    ]
+    if loaded.derived_source == "flag" and not loaded.derived:
+        source = "--no-derived"
     return f"{paths} ({source})"
 
 
@@ -611,6 +647,9 @@ def differential_block(context: Context, failure: Failure) -> list[str]:
     lines = [f"{BLOCK}groups    {signature.grouping}"]
     if signature.paths is not None:
         lines.append(f"{BLOCK}paths     {', '.join(signature.paths) or 'none'}")
+    elif signature.derived is not None:
+        lines.append(f"{BLOCK}{signature.derived} differs between groups")
+        lines += derived_lines(signature)
     elif signature.message is None:
         shown = signature.option or "the configuration"
         lines.append(f"{BLOCK}{shown} differs between groups")
@@ -635,6 +674,10 @@ def side_text(side, choice, values: bool) -> str:
     signature option when both groups succeed, or its message when it is
     not the side the signature shows."""
     text = f"{status_of(side.result)}, {side.outcome}"
+    if values and side.has_value and choice.derived is not None:
+        key, below = choice.derived
+        shown = success.at((side.derived or {}).get(key), below)
+        return f"{text}, {json.dumps(shown, ensure_ascii=False)}"
     if values and side.has_value:
         return f"{text}, {json.dumps(success.at(side.value, choice.path), ensure_ascii=False)}"
     if side.result.error is not None and choice.side is not side:
@@ -643,14 +686,26 @@ def side_text(side, choice, values: bool) -> str:
     return text
 
 
+def derived_lines(signature) -> list[str]:
+    """The `derived` and `derivation` lines of a derived mismatch."""
+    lines = [f"{BLOCK}derived   {signature.derived}"]
+    if signature.derivation is not None:
+        lines.append(f"{BLOCK}derivation {', '.join(signature.derivation) or '<none>'}")
+    return lines
+
+
 def merge_block(context: Context, failure: Failure) -> list[str]:
     """The lines of a `property-violated` block after the class line."""
     signature = failure.signature
     detail = failure.merge
     label = detail.sides[-1].side
-    shown = signature.option or "the configuration"
-    lines = [f"{BLOCK}{shown} differs between base and {label}"]
-    lines.append(f"{BLOCK}option    {signature.option or '<none>'}")
+    if signature.derived is not None:
+        lines = [f"{BLOCK}{signature.derived} differs between base and {label}"]
+        lines += derived_lines(signature)
+    else:
+        shown = signature.option or "the configuration"
+        lines = [f"{BLOCK}{shown} differs between base and {label}"]
+        lines.append(f"{BLOCK}option    {signature.option or '<none>'}")
     if detail.others:
         lines.append(f"{BLOCK}also      {', '.join(detail.others)}")
     for side in detail.sides:
@@ -752,6 +807,8 @@ def to_json(context: Context) -> dict:
             "root": loaded.root,
             "select": None if loaded.select is None else [list(p) for p in loaded.select],
             "selectSource": loaded.select_source,
+            "derived": [list(p) for p in loaded.derived],
+            "derivedSource": loaded.derived_source,
         },
         "lib": {
             "version": loaded.lib_version,

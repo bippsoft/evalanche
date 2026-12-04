@@ -21,7 +21,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from evalanche import comparison, harness, success, targets
+from evalanche import comparison, derived, harness, success, targets
 from evalanche.fuzz import Candidate, Differential, Evaluated, Failure, Fuzzer, SignatureFailure
 from evalanche.outcome import Outcome
 from evalanche.signature import DIFFERENTIAL
@@ -81,10 +81,13 @@ class DifferentialFuzzer(Fuzzer):
 
     def side(self, evaluator, candidate: Candidate, result: harness.RawResult) -> comparison.Side:
         outcome = self.classify(candidate, result)
-        value, has_value = None, False
+        value, has_value, values = None, False, None
         if outcome is Outcome.SUCCESS:
-            value, has_value = success.parse(result), True
-        return comparison.Side(evaluator.name, evaluator.kin, outcome, result, value, has_value)
+            value, values = derived.split(success.parse(result), bool(self.loaded.derived))
+            has_value = True
+        return comparison.Side(
+            evaluator.name, evaluator.kin, outcome, result, value, has_value, values
+        )
 
     def evaluate_one(self, evaluator, candidate: Candidate) -> CaseResult | None:
         """Every side of one case, one evaluation at a time. `evaluator`

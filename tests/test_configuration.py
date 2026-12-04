@@ -1,5 +1,5 @@
 """Check `configuration` targets, option selection with `--select`, dotted
-flake fragments, and the derivation rule of `force.nix`.
+flake fragments, the derivation rule of `force.nix`, and derived paths.
 
 The configurations are `lib.evalModules` results of the modules in
 `tests/fixtures/configuration`, built with the pinned lib in a target file
@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 
 import reproduce
-from evalanche import corpus, targets
+from evalanche import corpus, derived, targets
 from evalanche.evaluators import CPPNIX, LIX
+from evalanche.signature import DIFFERENTIAL, SCHEME, Signature
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CONFIGURATION = FIXTURES / "configuration"
@@ -107,7 +108,7 @@ def test_list_reads_lib_through_the_probe_module(tmp_path):
         (
             '{ t = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; lib = lib; }; }',
             "unknown attribute `lib`, expected one of `kind`, `configuration`, `options`, "
-            "`hints`, `budget`, `libRoot`. A configuration already fixes its `lib`",
+            "`hints`, `budget`, `libRoot`, `derived`. A configuration already fixes its `lib`",
         ),
         (
             '{ t = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; exclude = [ ]; }; }',
@@ -399,3 +400,285 @@ def test_nixos_configuration(tmp_path):
     assert "baseline evaluation passed" in result.stderr
     assert report["failures"] == []
     assert report["lib"]["source"] == "configuration"
+    # The NixOS system derivation is the default derived path.
+    assert report["target"]["derived"] == [["system", "build", "toplevel"]]
+    assert report["target"]["derivedSource"] == "default"
+    assert "derived: system.build.toplevel (default)" in result.stderr
+
+
+# Derived paths.
+
+DERIVED = """let
+  derived = lib.evalModules { modules = [ (dir + "/derived.nix") ]; };
+  mk = extra: { kind = "configuration"; configuration = derived; options = [ [ "same" ] ]; } // extra;
+in
+{
+  default = mk { };
+  out = mk { derived = [ [ "build" "out" ] ]; };
+  count = mk { derived = [ [ "build" "count" ] ]; };
+  broken = mk { derived = [ [ "build" "broken" ] ]; };
+  order = mk { options = [ [ "order" ] ]; derived = [ [ "build" "fail" ] ]; };
+  service = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; };
+}"""
+
+
+def derived_targets(tmp_path: Path) -> Path:
+    return target_file(tmp_path, DERIVED)
+
+
+def test_derived_default(tmp_path):
+    # A configuration with `system.build.toplevel` compares it by default,
+    # and one without has no derived paths.
+    derived_targets(tmp_path)
+    report, result = fuzz_json(tmp_path, "-f", "targets.nix", "default", "--max-examples", "1")
+    assert report["target"]["derived"] == [["system", "build", "toplevel"]]
+    assert report["target"]["derivedSource"] == "default"
+    assert "derived: system.build.toplevel (default)" in result.stderr
+    report, result = fuzz_json(tmp_path, "-f", "targets.nix", "service", "--max-examples", "1")
+    assert report["target"]["derived"] == []
+    assert report["target"]["derivedSource"] == "default"
+    assert "derived:" not in result.stderr
+
+
+def test_modules_target_has_no_default(tmp_path):
+    report, _ = fuzz_json(tmp_path, str(CONFIGURATION / "derivation.nix"), "--max-examples", "1")
+    assert report["target"]["derived"] == []
+
+
+def test_derived_field_and_flags(tmp_path):
+    derived_targets(tmp_path)
+    report, result = fuzz_json(tmp_path, "-f", "targets.nix", "out", "--max-examples", "1")
+    assert report["target"]["derived"] == [["build", "out"]]
+    assert report["target"]["derivedSource"] == "field"
+    assert "derived: build.out (derived attribute)" in result.stderr
+    report, result = fuzz_json(
+        tmp_path, "-f", "targets.nix", "out", "--derived", "build.count",
+        "--derived", "system.build.toplevel", "--max-examples", "1",
+    )
+    assert report["target"]["derived"] == [["build", "count"], ["system", "build", "toplevel"]]
+    assert report["target"]["derivedSource"] == "flag"
+    report, result = fuzz_json(tmp_path, "-f", "targets.nix", "default", "--no-derived", "--max-examples", "1")
+    assert report["target"]["derived"] == []
+    assert report["target"]["derivedSource"] == "flag"
+    assert "derived: none (--no-derived)" in result.stderr
+
+
+def test_derived_on_a_modules_target(tmp_path):
+    # A `modules` target may declare derived paths with the flag as well.
+    report, _ = fuzz_json(
+        tmp_path, str(CONFIGURATION / "derived.nix"), "--select", "same",
+        "--derived", "build.inner", "--max-examples", "1",
+    )
+    assert report["target"]["derived"] == [["build", "inner"]]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("--derived", "build.nope"), "`--derived` names `build.nope`, which is not an attribute of the configuration"),
+        (("--derived", "a..b"), "usage error"),
+        (("--derived", "build.out", "--no-derived"), "not allowed with argument"),
+    ],
+)
+def test_derived_flag_errors(tmp_path, args, message):
+    derived_targets(tmp_path)
+    result = evalanche("fuzz", "-f", "targets.nix", "out", *args, cwd=tmp_path)
+    assert result.returncode == 2
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("derived", "message"),
+    [
+        ('"build"', "attribute `derived` must be a list of attribute paths, got a string"),
+        ('[ "build" ]', "attribute `derived` must hold attribute paths written as non-empty lists of strings"),
+        ('[ [ ] ]', "attribute `derived` must hold attribute paths written as non-empty lists of strings"),
+        ('[ [ "build" "nope" ] ]', "attribute `derived` names `build.nope`, which is not an attribute"),
+    ],
+)
+def test_derived_field_errors(tmp_path, derived, message):
+    target_file(
+        tmp_path,
+        f'{{ t = {{ kind = "configuration"; configuration = lib.evalModules {{ modules = [ (dir + "/derived.nix") ]; }}; options = [ [ "same" ] ]; derived = {derived}; }}; }}',
+    )
+    result = evalanche("fuzz", "-f", "targets.nix", "t", cwd=tmp_path)
+    assert result.returncode == 2
+    assert message in result.stderr
+
+
+@pytest.mark.parametrize("flag", [("--derived", "a"), ("--no-derived",)])
+def test_replay_derived_needs_a_target(tmp_path, flag):
+    result = evalanche("replay", "--corpus", str(tmp_path), *flag, cwd=tmp_path)
+    assert result.returncode == 2
+    assert f"`{flag[0]}` picks the stored derived paths of `--target`" in result.stderr
+
+
+def test_identity_holds_derived_from_a_flag(tmp_path):
+    path = derived_targets(tmp_path)
+    plain = targets.from_file(str(path), "out")
+    flagged = targets.from_file(str(path), "out", derived=(("build", "count"),))
+    none = targets.from_file(str(path), "out", derived=())
+    assert "derived" not in corpus.identity(plain)
+    assert corpus.identity(flagged)["derived"] == [["build", "count"]]
+    assert corpus.identity(none)["derived"] == []
+    keys = {corpus.target_key(t) for t in (plain, flagged, none)}
+    assert len(keys) == 3
+    for target in (plain, flagged, none):
+        data = corpus.identity(target)
+        assert corpus.identity(corpus.from_identity(data)) == data
+
+
+def test_corpus_key_follows_derived_flags(tmp_path):
+    derived_targets(tmp_path)
+    store = tmp_path / "corpus"
+    result = evalanche(
+        "fuzz", "--corpus", str(store), "-f", "targets.nix", "broken",
+        "--derived", "build.broken", "--seed", "1", "--max-examples", "30", cwd=tmp_path,
+    )
+    assert result.returncode == 1, result.stderr
+    [directory] = (store / "corpus").iterdir()
+    stored = json.loads((directory / "target.json").read_text())
+    assert stored["identity"]["derived"] == [["build", "broken"]]
+    replayed = evalanche(
+        "replay", "--corpus", str(store), "--target", "broken", "-f", "targets.nix",
+        "--derived", "build.broken", cwd=tmp_path,
+    )
+    assert replayed.returncode == 1, replayed.stderr
+    assert "failing" in replayed.stdout
+    other = evalanche(
+        "replay", "--corpus", str(store), "--target", "broken", "-f", "targets.nix", cwd=tmp_path
+    )
+    assert other.returncode == 0, other.stderr
+    assert "0 entries" in other.stdout
+
+
+def test_valid_input_forces_derived_paths(tmp_path):
+    derived_targets(tmp_path)
+    report, _ = fuzz_json(tmp_path, "-f", "targets.nix", "broken", "--seed", "1", "--max-examples", "30")
+    [failure] = report["failures"]
+    assert failure["signature"]["message"] == "planted: derived path broken"
+    text = failure["reproducer"]["text"]
+    assert 'derived = forcing.derive result.config [ [ "build" "broken" ] ]' in text
+    for evaluator in (CPPNIX, LIX):
+        result = reproduce.run(text, tmp_path / f"repro-{evaluator.name}.nix", evaluator)
+        assert result.returncode == 1
+        assert "planted: derived path broken" in result.stderr
+    report, _ = fuzz_json(
+        tmp_path, "-f", "targets.nix", "broken", "--no-derived", "--seed", "1", "--max-examples", "30"
+    )
+    assert report["failures"] == []
+
+
+def test_selection_error_shows_before_a_derived_error(tmp_path):
+    derived_targets(tmp_path)
+    result = evalanche("fuzz", "-f", "targets.nix", "order", "--max-examples", "1", cwd=tmp_path)
+    assert result.returncode == 2
+    assert "planted: selection error" in result.stderr
+    assert "planted: derived error" not in result.stderr
+    result = evalanche(
+        "fuzz", "-f", "targets.nix", "order", "--select", "same", "--max-examples", "1", cwd=tmp_path
+    )
+    assert result.returncode == 2
+    assert "planted: derived error" in result.stderr
+
+
+def test_differential_signs_a_derived_mismatch(tmp_path):
+    # `same.enable` changes `build.inner` on Lix only, so the option values
+    # agree and `build.out` differs.
+    derived_targets(tmp_path)
+    report, _ = fuzz_json(
+        tmp_path, "-f", "targets.nix", "out", "--property", "differential",
+        "--seed", "1", "--max-examples", "30",
+    )
+    [failure] = report["failures"]
+    signature = failure["signature"]
+    assert signature["grouping"] == "cppnix | lix"
+    assert signature["derived"] == "build.out"
+    assert signature["derivation"] == ["evalanche-derived-inner"]
+    assert signature["option"] is None
+    text = failure["reproducer"]["text"]
+    assert "# derivation evalanche-derived-inner" in text
+    outputs = {}
+    for evaluator in (CPPNIX, LIX):
+        result = reproduce.run(text, tmp_path / f"repro-{evaluator.name}.nix", evaluator)
+        assert result.returncode == 0, result.stderr
+        assert "value = { same = {" in result.stdout
+        assert '"build.out" = "' in result.stdout
+        outputs[evaluator.name] = result.stdout
+    assert outputs["cppnix"] != outputs["lix"]
+
+
+def test_merge_signs_a_derived_mismatch(tmp_path):
+    # `merge.permute` moves a definition of `same.label` to another module,
+    # which changes `build.count` while the value stays.
+    derived_targets(tmp_path)
+    report, _ = fuzz_json(
+        tmp_path, "-f", "targets.nix", "count", "--property", "merge.permute",
+        "--seed", "1", "--max-examples", "60",
+    )
+    [failure] = report["failures"]
+    signature = failure["signature"]
+    assert signature["derived"] == "build.count"
+    assert signature["derivation"] == ["evalanche-derived-count"]
+    text = failure["reproducer"]["text"]
+    assert '.derived."build.count"' in text
+    for evaluator in (CPPNIX, LIX):
+        result = reproduce.run(text, tmp_path / f"repro-{evaluator.name}.nix", evaluator)
+        assert result.returncode == 1
+        assert "permute: build.count is" in result.stderr
+
+
+def test_walk_reads_real_drv_files(tmp_path):
+    # Two labels give two `build.out` derivations that differ only through
+    # `build.inner`, instantiated into a private store.
+    root = tmp_path / "store"
+    root.mkdir()
+    lib = targets.nix_path(Path(pinned_lib()))
+    module = targets.nix_path(CONFIGURATION / "derived.nix")
+
+    def drv(label: str) -> str:
+        expression = (
+            f"((import {lib}).evalModules {{ modules = [ {module} "
+            f'{{ same.label = "{label}"; }} ]; }}).config.build.out.drvPath'
+        )
+        result = subprocess.run(
+            [str(CPPNIX.bin_dir() / "nix-instantiate"), "--eval", "--read-write-mode",
+             "--store", f"local?root={os.path.realpath(root)}", "-E", expression],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    a, b = drv("a"), drv("b")
+    read = derived.reader(Path(os.path.realpath(root)))
+    assert read(a) is not None
+    assert derived.walk(read, a, read, b) == ("evalanche-derived-inner",)
+    assert derived.walk(read, a, read, a) == ()
+    # A `.drv` file that cannot be read is a leaf.
+    missing = derived.reader(tmp_path / "empty")
+    assert derived.walk(missing, a, missing, b) == ("evalanche-derived-out",)
+
+
+def test_aterm_and_names():
+    text = 'Derive([("out","/nix/store/x","","")],[("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-dep-1.2.drv",["out"])],[],"x","/bin/sh",[],[("a","b\\"c")])'
+    assert derived.input_drvs(text) == ["/nix/store/0123456789abcdfghijklmnpqrsvwxyz-dep-1.2.drv"]
+    assert derived.name_of("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-dep-1.2.drv") == "dep-1.2"
+    assert derived.shown("system.build.etc", ("a", 0)) == "system.build.etc.a.0"
+    assert derived.differences({"a": 1, "b": {"c": 1}}, {"a": 1, "b": {"c": 2}}) == [("b", ("c",))]
+
+
+def test_derived_components_keep_older_digests():
+    # A signature without derived paths keeps the components and the
+    # digest it had before #63, and the stored form has no new keys.
+    plain = Signature(DIFFERENTIAL, "success | success", option="same.result", grouping="cppnix | lix")
+    assert plain.id == "cba684a8"
+    assert "derived" not in plain.stored()
+    mismatch = Signature(
+        DIFFERENTIAL, "success | success", grouping="cppnix | lix",
+        derived="build.out", derivation=("evalanche-derived-inner",),
+    )
+    assert ("derived", "build.out") in mismatch.components()
+    assert ("derivation", "evalanche-derived-inner") in mismatch.components()
+    assert all(name != "option" for name, _ in mismatch.components())
+    assert Signature.from_stored(mismatch.stored()) == mismatch
+    assert SCHEME == 3

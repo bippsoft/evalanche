@@ -16,7 +16,12 @@
 # derivation is an attrset with `type = "derivation"` and `outPath`. It
 # drops `_module` at every level, as `success.nix` does.
 #
-# Both use builtins only. Reproducers inline this file, so it stays one
+# `derive` reads the derived paths of a target from its configuration
+# (#63). The result has one attribute per path, named by the path in
+# `lib.showOption` form. A derivation at a path gives its `drvPath`, and any
+# other value is forced as `force` forces it.
+#
+# All three use builtins only. Reproducers inline this file, so it stays one
 # expression.
 let
   isOption = value: builtins.isAttrs value && (value._type or null) == "option";
@@ -80,6 +85,13 @@ let
         builtins.mapAttrs (_: force) (builtins.removeAttrs value [ "_module" ])
     else
       value;
+  # A name in `lib.showOption` form, quoted unless it is an identifier.
+  showName =
+    name:
+    if builtins.match "[A-Za-z_][A-Za-z0-9_'-]*" name != null then
+      name
+    else
+      "\"" + builtins.replaceStrings [ "\\" "\"" "\${" ] [ "\\\\" "\\\"" "\\\${" ] name + "\"";
 in
 {
   select =
@@ -92,4 +104,22 @@ in
       defined (at options path) path
     ) prefixes) config;
   inherit force;
+  derive =
+    config: paths:
+    builtins.listToAttrs (
+      map (
+        path:
+        let
+          value = at config path;
+        in
+        {
+          name = builtins.concatStringsSep "." (map showName path);
+          value =
+            if builtins.isAttrs value && value.type or null == "derivation" && value ? drvPath then
+              value.drvPath
+            else
+              force value;
+        }
+      ) paths
+    );
 }

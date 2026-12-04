@@ -72,13 +72,16 @@ class Target:
     """A target before loading. `expression` yields the normalised attrset.
 
     `select` is the option selection given with `--select`, a tuple of
-    option-path prefixes, or None when the flag is not given.
+    option-path prefixes, or None when the flag is not given. `derived`
+    holds the attribute paths given with `--derived`, an empty tuple for
+    `--no-derived`, or None when neither flag is given.
     """
 
     name: str
     expression: str
     flakes: bool
     select: Selection | None = field(default=None, kw_only=True)
+    derived: Selection | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -114,7 +117,9 @@ class FlakeTarget(Target):
         return replace(
             self,
             ref=ref,
-            expression=flake_target_expression(self.label, ref, self.attr, self.path, self.select),
+            expression=flake_target_expression(
+                self.label, ref, self.attr, self.path, self.select, self.derived
+            ),
         )
 
 
@@ -156,6 +161,11 @@ class LoadedTarget:
     which every evaluation then checks. It is None for a `modules` target
     without a selection, whose loading does not evaluate the modules, and
     `declares_assertions` reads the schema then.
+
+    `derived` holds the derived paths that every evaluation forces and that
+    `merge` and `differential` compare (#63), empty for none.
+    `derived_source` is `flag` for `--derived` and `--no-derived`, `field`
+    for the `derived` attribute, and `default` otherwise.
     """
 
     target: Target
@@ -173,6 +183,8 @@ class LoadedTarget:
     select: Selection | None = None
     select_source: str | None = None
     assertions: bool | None = None
+    derived: Selection = ()
+    derived_source: str = "default"
 
     def declares_assertions(self, schema: dict) -> bool:
         """Whether every evaluation checks `config.assertions`."""
@@ -291,7 +303,22 @@ def parse_select(values: list[str] | None) -> Selection | None:
     return tuple(dict.fromkeys(out))
 
 
-def from_flake(reference: str, select: Selection | None = None) -> Target:
+def parse_derived(values: list[str] | None, none: bool = False) -> Selection | None:
+    """The `--derived PATH` values as derived paths, an empty tuple for
+    `--no-derived`, or None without either flag. The two flags together are
+    a usage error."""
+    if none and values:
+        raise UsageError("`--derived` and `--no-derived` exclude each other")
+    if none:
+        return ()
+    if not values:
+        return None
+    return tuple(dict.fromkeys(parse_attr_path(value, "`--derived`") for value in values))
+
+
+def from_flake(
+    reference: str, select: Selection | None = None, derived: Selection | None = None
+) -> Target:
     """`FLAKEREF#name` reads `evalancheTargets.<name>`. A fragment with a
     dot is an attribute path, whose value is a configuration or a target."""
     ref, _, name = reference.partition("#")
@@ -301,43 +328,55 @@ def from_flake(reference: str, select: Selection | None = None) -> Target:
     source = flake_source(ref)
     return FlakeTarget(
         name=reference,
-        expression=flake_target_expression(source.label, source.ref, name, path, select),
+        expression=flake_target_expression(source.label, source.ref, name, path, select, derived),
         flakes=True,
         label=source.label,
         ref=source.ref,
         attr=name,
         path=path,
         select=select,
+        derived=derived,
     )
 
 
 def flake_target_expression(
-    label: str, ref: str, name: str, path: tuple[str, ...] | None = None, select: Selection | None = None
+    label: str,
+    ref: str,
+    name: str,
+    path: tuple[str, ...] | None = None,
+    select: Selection | None = None,
+    derived: Selection | None = None,
 ) -> str:
     flake = f"(builtins.getFlake {nix_string(ref)})"
+    overrides = f"{nix_select(select)} {nix_select(derived)}"
     if path is None:
-        return (
-            f"({loader()}.fromFlake {nix_string(label)} {flake} {nix_string(name)} "
-            f"{nix_select(select)})"
-        )
+        return f"({loader()}.fromFlake {nix_string(label)} {flake} {nix_string(name)} {overrides})"
     attr_path = "[ " + " ".join(nix_string(n) for n in path) + " ]"
-    return (
-        f"({loader()}.fromFlakePath {nix_string(label)} {flake} {attr_path} "
-        f"{nix_select(select)})"
-    )
+    return f"({loader()}.fromFlakePath {nix_string(label)} {flake} {attr_path} {overrides})"
 
 
-def from_file(file: str, name: str, select: Selection | None = None) -> Target:
+def from_file(
+    file: str, name: str, select: Selection | None = None, derived: Selection | None = None
+) -> Target:
     source = file_source(file)
     expression = (
-        f"({loader()}.fromFile {nix_path(source.path)} {nix_string(name)} {nix_select(select)})"
+        f"({loader()}.fromFile {nix_path(source.path)} {nix_string(name)} "
+        f"{nix_select(select)} {nix_select(derived)})"
     )
     return FileTarget(
-        name=name, expression=expression, flakes=False, path=source.path, attr=name, select=select
+        name=name,
+        expression=expression,
+        flakes=False,
+        path=source.path,
+        attr=name,
+        select=select,
+        derived=derived,
     )
 
 
-def from_paths(paths: list[str], select: Selection | None = None) -> Target:
+def from_paths(
+    paths: list[str], select: Selection | None = None, derived: Selection | None = None
+) -> Target:
     resolved = []
     for path in paths:
         absolute = Path(path).expanduser().resolve()
@@ -346,28 +385,39 @@ def from_paths(paths: list[str], select: Selection | None = None) -> Target:
         resolved.append(absolute)
     name = " ".join(paths)
     modules = " ".join(nix_path(path) for path in resolved)
-    expression = f"({loader()}.fromPaths {nix_string(name)} [ {modules} ] {nix_select(select)})"
+    expression = (
+        f"({loader()}.fromPaths {nix_string(name)} [ {modules} ] "
+        f"{nix_select(select)} {nix_select(derived)})"
+    )
     return PathsTarget(
-        name=name, expression=expression, flakes=False, paths=tuple(resolved), select=select
+        name=name,
+        expression=expression,
+        flakes=False,
+        paths=tuple(resolved),
+        select=select,
+        derived=derived,
     )
 
 
 def from_arguments(
-    positional: list[str], file: str | None, select: Selection | None = None
+    positional: list[str],
+    file: str | None,
+    select: Selection | None = None,
+    derived: Selection | None = None,
 ) -> Target:
     """Read the positional target forms of `fuzz` and `schema`, with the
-    `--select` selection."""
+    `--select` selection and the `--derived` paths."""
     if not positional:
         raise UsageError("no target given")
     if file is not None:
         if len(positional) != 1:
             raise UsageError("`-f FILE` takes exactly one target name")
-        return from_file(file, positional[0], select)
+        return from_file(file, positional[0], select, derived)
     if any("#" in value for value in positional):
         if len(positional) != 1:
             raise UsageError("`FLAKEREF#name` takes no other arguments")
-        return from_flake(positional[0], select)
-    return from_paths(positional, select)
+        return from_flake(positional[0], select, derived)
+    return from_paths(positional, select, derived)
 
 
 def error_message(stderr: str) -> str:
@@ -603,6 +653,8 @@ def load(evaluator: Evaluator, target: Target) -> LoadedTarget:
         select=None if info["select"] is None else tuple(tuple(p) for p in info["select"]),
         select_source=info["selectSource"],
         assertions=info["assertions"],
+        derived=tuple(tuple(p) for p in info["derived"]),
+        derived_source=info["derivedSource"],
     )
 
 

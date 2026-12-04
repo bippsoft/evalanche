@@ -171,6 +171,22 @@ def parser() -> argparse.ArgumentParser:
         "replaces the `options` of a configuration target",
     )
 
+    derived_flags = argparse.ArgumentParser(add_help=False)
+    derived_choice = derived_flags.add_mutually_exclusive_group()
+    derived_choice.add_argument(
+        "--derived",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="force and compare the attribute PATH of the configuration, such as "
+        "system.build.toplevel, repeatable, replaces the `derived` attribute and the default",
+    )
+    derived_choice.add_argument(
+        "--no-derived",
+        action="store_true",
+        help="force and compare no derived paths",
+    )
+
     corpus_flags = argparse.ArgumentParser(add_help=False)
     corpus_choice = corpus_flags.add_mutually_exclusive_group()
     corpus_choice.add_argument(
@@ -279,6 +295,7 @@ def parser() -> argparse.ArgumentParser:
         parents=[
             target_args,
             select_flag,
+            derived_flags,
             evaluator_flags,
             option_flag,
             run_flags,
@@ -324,6 +341,7 @@ def parser() -> argparse.ArgumentParser:
             evaluator_flags,
             option_flag,
             select_flag,
+            derived_flags,
             limit_flags,
             hint_flags,
             corpus_flags,
@@ -447,7 +465,12 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     loops = list(dict.fromkeys(name.split(".", 1)[0] for name in properties))
     relations = merge.relations(properties)
     options = user_options(args)
-    target = targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
+    target = targets.from_arguments(
+        args.target,
+        args.file,
+        targets.parse_select(args.select),
+        targets.parse_derived(args.derived, args.no_derived),
+    )
     chosen = evaluators(args)
     loaded = targets.load(chosen[0], target)
     print(
@@ -456,6 +479,8 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     )
     if loaded.select is not None:
         print(f"selection: {report.select_line(loaded)}", file=sys.stderr)
+    if loaded.derived or loaded.derived_source == "flag":
+        print(f"derived: {report.derived_line(loaded)}", file=sys.stderr)
     cppnix = evaluator(args, CPPNIX.name)
     # Hints are read and checked before the baseline, so a load error
     # exits 2 first. The checks need the schema, which is otherwise
@@ -751,6 +776,11 @@ def run_replay(args: argparse.Namespace) -> int:
         raise targets.UsageError(
             "`--select` picks the stored selection of `--target`, and each entry keeps its own otherwise"
         )
+    if (args.derived or args.no_derived) and not args.target:
+        flag = "--derived" if args.derived else "--no-derived"
+        raise targets.UsageError(
+            f"`{flag}` picks the stored derived paths of `--target`, and each entry keeps its own otherwise"
+        )
     store = corpus.Corpus.at(args.corpus)
     selected = select_entries(store, args)
     workdir = Path(harness.real_path(tempfile.mkdtemp(prefix="evalanche-replay-")))
@@ -780,7 +810,12 @@ def select_entries(store: corpus.Corpus, args: argparse.Namespace):
         # The identity, not the key, since the key's slug follows the name
         # as typed.
         wanted = corpus.identity(
-            targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
+            targets.from_arguments(
+                args.target,
+                args.file,
+                targets.parse_select(args.select),
+                targets.parse_derived(args.derived, args.no_derived),
+            )
         )
         directories = [d for d in directories if d.target.get("identity") == wanted]
     chosen: dict[str, list[corpus.Entry]] = {}

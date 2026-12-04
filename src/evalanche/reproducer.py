@@ -16,7 +16,10 @@ value and shows the rejection once the type refuses it. A `merge`
 reproducer (#14, #18) binds each side's modules by its label, evaluates
 both with the success walker of `success.nix` inlined, and throws
 `<relation>: <option> is <v1> for base and <v2> for <label>` when the two
-values differ. With a hint set, the header gains a
+values differ. A target with derived paths (#63) evaluates to
+`{ value; derived; }` as `targets.nix` does, with `value` forced first, and
+the header of a derived mismatch gains a `derivation` line with the deepest
+differing derivations. With a hint set, the header gains a
 `hints` line with the digest and the sources. Definitions stay concrete,
 and a hint reference reaches `target.hints` through the `target` binding or
 imports the canonical path of its `--hints` file.
@@ -172,6 +175,8 @@ class Header:
     # The temporary fixture directory the definitions name, without a
     # corpus, and the note that it is removed.
     fixture: str | None = None
+    # The deepest differing derivations of a derived mismatch.
+    derivation: str | None = None
 
     def limits_line(self) -> str | None:
         if self.limits is None:
@@ -198,6 +203,7 @@ def header_lines(header: Header) -> list[str]:
         f"# property  {header.property}",
         f"# signature {one_line(header.signature)}",
         f"# expected  {one_line(header.expected)}",
+        *([f"# derivation {header.derivation}"] if header.derivation is not None else []),
         f"# options   {options}",
         *([f"# hints     {header.hints}"] if header.hints is not None else []),
         *([f"# limits    {header.limits_line()}"] if header.limits is not None else []),
@@ -235,7 +241,8 @@ def _result(loaded: targets.LoadedTarget, extra_args: bool, level: int) -> str:
 
 def _checked(loaded: targets.LoadedTarget, assertions: bool) -> str:
     """The checked configuration, cut to the selection and forced as
-    `force.nix` forces it."""
+    `force.nix` forces it. With derived paths it is `{ value; derived; }`,
+    with `value` forced first, as `targets.nix` evaluates it."""
     lib = "result._module.args.evalancheLib" if loaded.kind == CONFIGURATION else "target.lib"
     checked = "config"
     if assertions:
@@ -245,7 +252,13 @@ def _checked(loaded: targets.LoadedTarget, assertions: bool) -> str:
         )
     if loaded.select is not None:
         checked = f"forcing.select result.options {targets.nix_select(loaded.select)} ({checked})"
-    return f"forcing.force ({checked})"
+    value = f"forcing.force ({checked})"
+    if not loaded.derived:
+        return value
+    return (
+        f"(let value = {value}; in builtins.deepSeq value {{ inherit value; "
+        f"derived = forcing.derive result.config {targets.nix_select(loaded.derived)}; }})"
+    )
 
 
 def forcing_binding(level: int = 1) -> str:

@@ -350,6 +350,14 @@ store paths in any store directory. Scheme `2` came with the lib root rule
 of #40, which moved positions for targets with a copy of `lib` under the
 root.
 
+A derived mismatch of #63, where the configuration values agree and a
+derived path differs, signs with `derived` and `derivation` in place of
+`option`, as [configuration.md](configuration.md#comparison) describes.
+Neither component appears on any other signature, so adding them changed
+no id and the scheme stays `3`. A corpus entry stores them only when they
+are set, so an entry stored before #63 still compares equal on a scheme
+migration.
+
 When Lix gives a different class for a shrunk example, the cross-check
 records a `differential` signature with `foundBy` set to `valid-input`. It
 compares classes alone through the core of the `differential` property, so
@@ -406,7 +414,10 @@ A reproducer binds `target`, binds the generated modules with their `_file`
 names, and evaluates the configuration without `_module`, with
 `checkAssertWarn` when the target declares assertions. It inlines
 `force.nix` as `forcing` and returns the forced value, cut to the selection
-when there is one. The `run` line is the
+when there is one. A target with derived paths returns `{ value; derived; }`
+with `value` forced first, and the header of a derived mismatch gains a
+`derivation` line, as [configuration.md](configuration.md#reproducers)
+describes. The `run` line is the
 isolated command from #39 with the nine fixed settings and the user
 overrides, and the `plain` line reads the host configuration. The `run`
 line evaluates in a new private store,

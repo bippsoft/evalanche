@@ -328,6 +328,8 @@ def signature_json(expected: Expected) -> dict:
         "paths": None if expected.paths is None else list(expected.paths),
         "type": expected.type,
         "grouping": expected.grouping,
+        "derived": None,
+        "derivation": None,
     }
 
 

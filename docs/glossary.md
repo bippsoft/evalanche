@@ -34,6 +34,7 @@ arrives with [#26][i26].
 [i58]: https://github.com/bippsoft/evalanche/issues/58
 [i60]: https://github.com/bippsoft/evalanche/issues/60
 [i62]: https://github.com/bippsoft/evalanche/issues/62
+[i63]: https://github.com/bippsoft/evalanche/issues/63
 [i64]: https://github.com/bippsoft/evalanche/issues/64
 [i78]: https://github.com/bippsoft/evalanche/issues/78
 
@@ -187,12 +188,34 @@ The job count without `--jobs`, the CPU count limited by 60 percent of the
 available memory divided by the heap cap, and at least 1. Settled in
 [#30][c30].
 
+## Derivation component
+
+The signature component of a derived mismatch that names the deepest
+differing derivations, found by walking the input derivations of the two
+`.drv` files and pairing them by name. The names lose their hash and pass
+through `normalise`, one per line. Built in [#63][i63].
+
 ## Derived limits
 
 The fuzzing timeout and heap cap computed from the baseline evaluation. The
 timeout is the larger of 10 s and 10 times the slower baseline time, and the
 heap cap is the larger of `256M` and twice the larger baseline peak RSS.
 `--eval-timeout` and `--heap` replace them. Settled in [#16][c16].
+
+## Derived mismatch
+
+A `merge` or `differential` case whose configuration values agree while a
+derived path differs. It signs with `derived` in place of `option`, and
+with `derivation` when both sides hold a `drvPath`. Built in [#63][i63].
+
+## Derived path
+
+An attribute path of `config` that every evaluation forces after the
+selection and that `merge` and `differential` compare, such as
+`system.build.toplevel`, whose derivation is compared by `drvPath`. It comes
+from `--derived`, then the `derived` attribute, then the default, which is
+`system.build.toplevel` for a configuration that has it. Built in
+[#63][i63].
 
 ## Differential case
 
@@ -319,7 +342,8 @@ Settled in [#20][c20].
 What an evaluation forces, built by `force.nix`: the configuration without
 `_module` at any level, cut to the options of the selection whose
 `isDefined` holds, with each derivation replaced by its `outPath`. Every
-property and every target kind forces it. Built in [#25][i25].
+property and every target kind forces it. Built in [#25][i25]. With derived
+paths it is the `value` of `{ value; derived; }` ([#63][i63]).
 
 ## Fuzz check budget
 

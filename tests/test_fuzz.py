@@ -138,6 +138,8 @@ def test_planted_bug_json():
         "paths": None,
         "type": None,
         "grouping": None,
+        "derived": None,
+        "derivation": None,
     }
     assert failure["foundBy"] is None
     assert failure["evaluators"]["lix"]["message"] == "list index 0 is out of bounds"

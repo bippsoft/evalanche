@@ -30,7 +30,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-from evalanche import divergences, harness, success, wording
+from evalanche import derived, divergences, harness, success, wording
 from evalanche.outcome import Kind, Outcome
 from evalanche.signature import DIFFERENTIAL, Signature, Signer, has_message
 from evalanche.values import Attrs
@@ -49,6 +49,8 @@ class Side:
     # The parsed success value of a `--json` evaluation, or None.
     value: Any = None
     has_value: bool = False
+    # The derived values of a target with derived paths (#63), or None.
+    derived: Any = None
 
 
 @dataclass(frozen=True)
@@ -87,14 +89,30 @@ class Choice:
     # Rule 1: the concrete path of the option and the other options.
     path: tuple[str, ...] = ()
     others: list[str] = field(default_factory=list)
+    # Rule 1 on a derived mismatch: the derived key and the value path
+    # below it.
+    derived: tuple[str, tuple] | None = None
 
 
 class Comparer:
     """Compares the sides of one case for one run."""
 
-    def __init__(self, signer: Signer, entries: tuple[divergences.Entry, ...] = ()):
+    def __init__(
+        self,
+        signer: Signer,
+        entries: tuple[divergences.Entry, ...] = (),
+        readers: dict[str, derived.Reader] | None = None,
+    ):
         self.signer = signer
         self.entries = entries
+        # The `.drv` reader of each evaluator's store, by name, for the
+        # walk of a derived mismatch. An evaluator without one reads the
+        # host store.
+        self.readers = readers or {}
+        self.walks: dict[tuple, tuple] = {}
+
+    def reader(self, name: str) -> derived.Reader:
+        return self.readers.get(name) or derived.reader(None)
 
     def message(self, side: Side) -> str:
         return self.signer.message(side.result) or ""
@@ -107,7 +125,11 @@ class Comparer:
         if outcome is Outcome.SUCCESS:
             if not side.has_value:
                 return (outcome,)
-            return (outcome, json.dumps(side.value, sort_keys=True))
+            return (
+                outcome,
+                json.dumps(side.value, sort_keys=True),
+                json.dumps(side.derived, sort_keys=True),
+            )
         if not has_message(outcome, side.result):
             return (outcome,)
         return (outcome, wording.key(self.message(side)))
@@ -139,7 +161,8 @@ class Comparer:
         """The differential signature of `verdict`, by the rules of #21.
 
         1. Every group succeeds: the deepest declared option that holds the
-           first differing value path.
+           first differing value path. When the values agree, the first
+           differing derived path and the derivations it walks to (#63).
         2. and 3. The first group, in group order, whose class has a
            message: the components of its first side.
         4. No group has a message: the declared paths the example defines.
@@ -153,6 +176,18 @@ class Comparer:
                 for path in success.differences(firsts[0].value, other.value):
                     if path not in paths:
                         paths.append(path)
+            if not paths:
+                found = self.derived_difference(firsts)
+                if found is not None:
+                    key, below, names = found
+                    signature = Signature(
+                        DIFFERENTIAL,
+                        verdict.outcomes,
+                        derived=derived.shown(key, below),
+                        derivation=names,
+                        **common,
+                    )
+                    return signature, Choice(derived=(key, below))
             placeholders = self.signer.placeholders
             option, concrete = placeholders.declared(paths[0]) if paths else (None, ())
             others: list[str] = []
@@ -176,6 +211,31 @@ class Comparer:
                 return signature, Choice(side=side)
         paths = tuple(self.signer.placeholders.defined(config))
         return Signature(DIFFERENTIAL, verdict.outcomes, paths=paths, **common), Choice()
+
+    def derived_difference(self, firsts) -> tuple | None:
+        """The first derived difference between the first side and any
+        other, with the walked derivation names, cached per pair of
+        values."""
+        first = firsts[0]
+        for other in firsts[1:]:
+            if first.derived is None or other.derived is None:
+                return None
+            cache = (
+                first.name,
+                other.name,
+                json.dumps(first.derived, sort_keys=True),
+                json.dumps(other.derived, sort_keys=True),
+            )
+            if cache not in self.walks:
+                self.walks[cache] = derived.localise(
+                    first.derived,
+                    other.derived,
+                    self.reader(first.name),
+                    self.reader(other.name),
+                )
+            if self.walks[cache] is not None:
+                return self.walks[cache]
+        return None
 
     def key_of(self, signature: Signature) -> tuple:
         """The shrink key of a differential signature, its components

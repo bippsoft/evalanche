@@ -18,6 +18,12 @@ that depend on the class.
   with the relation name and one option path in placeholder form, the
   deepest declared option that holds the first differing value path, or
   the option frame of the failing side.
+- **Derived paths**: when the configuration values agree and a derived
+  path differs (#63), a `differential` or `property-violated` signature
+  has `derived`, the first differing derived path, in place of `option`.
+  When both sides hold a `drvPath` there it has `derivation` as well, the
+  names of the deepest differing derivations one per line. Neither
+  component appears on any other shape, so no earlier digest changes.
 - **Invalid mode**: a candidate holding a near miss that evaluates without
   error is the property verdict `invalid-accepted` (#16). It signs with the
   message `invalid value accepted`, the near miss's option path in
@@ -524,6 +530,19 @@ class Signature:
     type: str | None = None
     # The merge relation of a `property-violated` verdict.
     relation: str | None = None
+    # The first differing derived path of a derived mismatch (#63), and the
+    # names of the deepest differing derivations below it, or None.
+    derived: str | None = None
+    derivation: tuple[str, ...] | None = None
+
+    def _option_or_derived(self) -> list[tuple[str, str]]:
+        """`option`, or `derived` and `derivation` for a derived mismatch."""
+        if self.derived is None:
+            return [("option", self.option or "")]
+        out = [("derived", self.derived)]
+        if self.derivation is not None:
+            out.append(("derivation", "\n".join(self.derivation)))
+        return out
 
     def components(self) -> list[tuple[str, str]]:
         out = [("property", self.property)]
@@ -536,7 +555,7 @@ class Signature:
                 out.append(("paths", "\n".join(self.paths)))
             elif self.message is None:
                 # Both sides succeed with unequal values (rule 1).
-                out.append(("option", self.option or ""))
+                out += self._option_or_derived()
             else:
                 out += [
                     ("message", self.message),
@@ -545,7 +564,7 @@ class Signature:
                 ]
             return out
         if self.relation is not None:
-            out.append(("option", self.option or ""))
+            out += self._option_or_derived()
         elif self.type is not None:
             out += [
                 ("message", self.message or ""),
@@ -573,8 +592,10 @@ class Signature:
         return self.digest[:ID_LENGTH]
 
     def stored(self) -> dict:
-        """Every field, as a corpus entry stores the components."""
-        return {
+        """Every field, as a corpus entry stores the components. `derived`
+        and `derivation` are left out when unset, so an entry stored before
+        #63 compares equal to its new signature on a scheme migration."""
+        out = {
             "property": self.property,
             "relation": self.relation,
             "outcome": self.outcome,
@@ -585,10 +606,15 @@ class Signature:
             "paths": None if self.paths is None else list(self.paths),
             "type": self.type,
         }
+        if self.derived is not None:
+            out["derived"] = self.derived
+            out["derivation"] = None if self.derivation is None else list(self.derivation)
+        return out
 
     @classmethod
     def from_stored(cls, data: dict) -> Signature:
         paths = data.get("paths")
+        derivation = data.get("derivation")
         return cls(
             property=data["property"],
             outcome=data["outcome"],
@@ -599,6 +625,8 @@ class Signature:
             grouping=data.get("grouping"),
             type=data.get("type"),
             relation=data.get("relation"),
+            derived=data.get("derived"),
+            derivation=None if derivation is None else tuple(derivation),
         )
 
     def to_json(self) -> dict:
@@ -609,6 +637,8 @@ class Signature:
             "paths": None if self.paths is None else list(self.paths),
             "type": self.type,
             "grouping": self.grouping,
+            "derived": self.derived,
+            "derivation": None if self.derivation is None else list(self.derivation),
         }
 
 
@@ -676,9 +706,23 @@ class Signer:
         """`signature` filed under the property `prop`."""
         return dataclasses.replace(signature, property=prop)
 
-    def violated(self, relation: str, option: str | None) -> Signature:
-        """The `property-violated` verdict of a merge relation."""
-        return Signature(MERGE, PROPERTY_VIOLATED, option=option, relation=relation)
+    def violated(
+        self,
+        relation: str,
+        option: str | None,
+        derived: str | None = None,
+        derivation: tuple[str, ...] | None = None,
+    ) -> Signature:
+        """The `property-violated` verdict of a merge relation, at an
+        option or at a derived path."""
+        return Signature(
+            MERGE,
+            PROPERTY_VIOLATED,
+            option=option,
+            relation=relation,
+            derived=derived,
+            derivation=derivation,
+        )
 
     def frame_option(self, result: RawResult) -> str | None:
         """The option of the innermost option frame, in placeholder form."""

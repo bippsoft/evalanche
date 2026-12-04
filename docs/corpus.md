@@ -41,7 +41,10 @@ the name.
 A `--select` selection adds `select`, the list of prefixes, to the identity
 of any source, since stored definitions evaluate differently under another
 selection. The `options` attribute of a configuration target is not part of
-the identity. The lib root is not part of the identity.
+the identity. `--derived` and `--no-derived` add `derived`, the list of
+derived paths, empty for `--no-derived` (#63). The `derived` attribute and
+its default are not part of the identity. The lib root is not part of the
+identity.
 
 `<digest>` is the full sha256 that the signature id is cut from. File names
 never change, except when replay moves an entry signed under an older

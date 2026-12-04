@@ -2,9 +2,10 @@
 
 A `configuration` target fuzzes part of an existing `evalModules` result, such
 as `nixosConfigurations.<name>`. The kind was settled in #15 and built in #25,
-which also added `--select` and the forcing rule for derivations. Option
-selection beyond root prefixes, `exclude` and the `outsideSelection` hint
-field belong to #26.
+which also added `--select` and the forcing rule for derivations. Derived
+paths, such as `system.build.toplevel`, come from #63. Option selection
+beyond root prefixes, `exclude` and the `outsideSelection` hint field belong
+to #26.
 
 ## Fields
 
@@ -13,6 +14,7 @@ field belong to #26.
   kind = "configuration";
   configuration = nixosConfigurations.web;
   options = [ [ "services" "nginx" ] ];
+  derived ? [ [ "system" "build" "toplevel" ] ];
   hints ? { };
   budget ? null;
   libRoot ? null;
@@ -24,6 +26,10 @@ field belong to #26.
 - **`options`**: the option selection, a non-empty list of option-path
   prefixes, each a non-empty list of strings. It is required, since NixOS,
   home-manager and flake-parts each declare hundreds of options.
+- **`derived`**: the derived paths, a list of attribute paths of `config`,
+  each a non-empty list of strings. The list may be empty, which turns
+  derived paths off. Without the field the default applies, as
+  [Derived paths](#derived-paths) describes.
 - **`hints`**, **`budget`** and **`libRoot`**: as on a `modules` target.
 
 `lib`, `specialArgs`, `class` and `modules` are target errors, since the
@@ -86,7 +92,9 @@ prints the result with `--strict`, and `merge` and `differential` print it
 with `--json` through the success walker, which prints a derivation as its
 `outPath` too. This applies to `modules` targets as well. Inside a
 selection, only options whose `isDefined` holds are forced, as the
-evaluation rule under option selection describes.
+evaluation rule under option selection describes. A target with derived
+paths forces them after the selection, as
+[Derived paths](#derived-paths) describes.
 
 Plain `--strict` forces every attribute of a derivation. On a NixOS
 `services.nginx` subtree, which holds the `nginx` package, it ran 15 s and
@@ -99,6 +107,84 @@ option therefore needs the nixpkgs source in the private store. A flake
 target seeds its `nixpkgs` input, and a target file seeds the pinned lib
 source when the schema has a `package` option, as [fuzzing.md](fuzzing.md)
 describes.
+
+## Derived paths
+
+A derived path names an attribute of `config` that no option value prints,
+such as the final system derivation `system.build.toplevel`. Every property
+forces the derived paths of a target, `valid-input` and the baseline
+included, and `merge` and `differential` compare them (#63).
+
+- **Default**: a `configuration` target whose `config.system.build` has
+  `toplevel`, as a NixOS or nix-darwin configuration has, gets
+  `[ [ "system" "build" "toplevel" ] ]`. Any other target gets none. The
+  home-manager default, `home.activationPackage`, is #91.
+- **Field**: `derived` replaces the default. A `modules` target may declare
+  it too, with an empty default.
+- **Flags**: `--derived PATH` replaces the field and the default. It is
+  repeatable and takes the `lib.showOption` form, as `--select` does.
+  `--no-derived` turns derived paths off. The two exclude each other, and
+  both work on `fuzz` and `replay`. `schema` takes neither, since the export
+  never reads `config`.
+- **Loading**: a derived path that names nothing in `config` is a target
+  error, which names the path in `lib.showOption` form.
+
+The report prints the paths on a `derived` line after the selection, with
+the source `default`, `derived attribute`, `--derived` or `--no-derived`,
+and the JSON report has `target.derived` and `target.derivedSource`, which
+is `default`, `field` or `flag`. The line is left out when a target has no
+derived paths and no flag.
+
+### Evaluation
+
+With derived paths an evaluation returns `{ value; derived; }`. `value` is
+the forced selection as before. `derived` has one attribute per path, named
+by the path in `lib.showOption` form, which `forcing.derive` in
+`src/evalanche/force.nix` builds. A derivation there is its `drvPath`, and
+any other value is forced as `force` forces it. The evaluation forces
+`value` with `builtins.deepSeq` before it builds the attrset, so an error in
+the selection shows before an error in a derived path, although `--json`
+prints `derived` first. A target without derived paths evaluates to the
+forced selection, as before #63.
+
+`drvPath` is compared rather than `outPath`, since a fixed-output
+derivation keeps its `outPath` when its URL changes. Forcing `drvPath`
+writes the `.drv` files of the whole closure into the private store of the
+evaluator, which #49 opens read-write, and the walk below reads them there.
+
+### Comparison
+
+`merge` and `differential` compare `value` first, with the rules of
+[merge.md](merge.md) and [differential.md](differential.md). When the values
+agree and `derived` differs, the case is a derived mismatch. It signs with
+the first differing derived key in sorted order as the `derived` component,
+in place of `option`. For a value that is not a derivation, the first
+differing value path below the key is appended, as in
+`system.build.etc.a.0`.
+
+When both sides hold a `drvPath` at that key, the signature has a
+`derivation` component as well. `src/evalanche/derived.py` reads the two
+`.drv` files from the private stores and walks their input derivations,
+pairing inputs by the name after the hash. It follows each differing pair
+until it reaches the deepest derivations that differ while every paired
+input agrees, and their names, without the hash and passed through
+`normalise`, form the component, one per line. A name present on one side
+only, a name with several differing inputs and a `.drv` file that cannot be
+read end the walk at their parent. The walk does not check whether a
+derivation it passes through differs in its own attributes as well.
+
+```
+1  differential  success | success  1b4b29c8
+   groups    cppnix | lix
+   build.out differs between groups
+   derived   build.out
+   derivation evalanche-derived-inner
+   cppnix    exit 0, success, "/nix/store/8hps…-evalanche-derived-out.drv"
+   lix       exit 0, success, "/nix/store/7fzf…-evalanche-derived-out.drv"
+```
+
+Neither component appears on any other signature shape, so every earlier
+digest is unchanged and the signature scheme stays `3`.
 
 ## Dotted flake fragments
 
@@ -128,6 +214,13 @@ finds the entries of a run with that selection, and `replay` without
 `--target` replays every target with its stored selection. `--select`
 without `--target` is a usage error.
 
+`--derived` and `--no-derived` add `derived` to the identity, empty for
+`--no-derived`, since derived paths decide whether an error inside them is
+reached. The `derived` attribute and the default stay out of the identity,
+as `options` does, so no corpus key moved with #63. `replay --target TARGET
+--derived PATH` finds the entries of such a run, and either flag without
+`--target` is a usage error.
+
 ## Reproducers
 
 A reproducer of a configuration target binds `target` to the target attrset,
@@ -136,6 +229,14 @@ It extends the configuration with the probe module and the generated
 modules, inlines `force.nix` as `forcing`, and returns
 `forcing.force (forcing.select result.options [ ... ] checked)`. Reproducers
 of `modules` targets inline `forcing` too and force through it.
+
+With derived paths the reproducer returns `{ value; derived; }` the way the
+evaluation does, with `value` forced first. The `valid-input` reproducer
+forces both before its `throw`, and the `merge` reproducer compares
+`.derived."<path>"` for a derived mismatch. The header of a derived
+mismatch has a `derivation` line with the names the walk found, and the
+`.drv` files stay in the temporary store of the `run` line for a reader to
+compare.
 
 ## Cost
 
@@ -149,3 +250,9 @@ These figures come from an aarch64-darwin host with the pinned evaluators.
   24 s for each evaluator, both at once.
 - The default job count divides 60 percent of available memory by the heap
   cap, so a `1344M` cap gives about 9 jobs with 20 GiB free.
+- `system.build.toplevel.drvPath` of the same configuration added 0.5 to
+  0.7 s to each evaluation on a warm store, on a baseline of 0.85 to 1.42 s,
+  and raised the peak RSS from 530 to 682 MB on CppNix and from 653 to
+  690 MB on Lix. The first evaluation in an empty store writes 3,323 `.drv`
+  files and 584 sources, 51 MB, and took 2.9 to 3.6 s. These figures come
+  from a host under other load, so they are rough.

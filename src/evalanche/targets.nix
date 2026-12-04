@@ -1,7 +1,7 @@
 # Target loading. Every function here returns a normalised target
 #
 #   { name; kind; lib; libSource; libRoot; libRootSource; hints; budget;
-#     select; selectSource; extend; }
+#     select; selectSource; derived; derivedSource; extend; }
 #
 # with `modules`, `specialArgs` and `class` on the `modules` kind and
 # `configuration` on the `configuration` kind. `extend generated` gives the
@@ -34,6 +34,7 @@ let
     "class"
     "hints"
     "budget"
+    "derived"
   ];
 
   budgetFields = [
@@ -103,6 +104,37 @@ let
       else
         null;
 
+  # The error of a `derived` attribute or of `--derived` paths, or null.
+  # Unlike a selection, the list may be empty, which turns derived paths
+  # off.
+  derivedError =
+    what: paths:
+    if !builtins.isList paths then
+      "${what} must be a list of attribute paths, got a ${typeName paths}"
+    else if
+      builtins.any (
+        path: !(builtins.isList path) || path == [ ] || !(builtins.all builtins.isString path)
+      ) paths
+    then
+      "${what} must hold attribute paths written as non-empty lists of strings, such as `[ \"system\" \"build\" \"toplevel\" ]`"
+    else
+      null;
+
+  # The derived paths a configuration gets without the field: the NixOS
+  # and nix-darwin system derivation when the configuration has one.
+  defaultDerived =
+    config:
+    if pinnedLib.hasAttrByPath [ "system" "build" "toplevel" ] config then
+      [
+        [
+          "system"
+          "build"
+          "toplevel"
+        ]
+      ]
+    else
+      [ ];
+
   # The module that `extendModules` adds to a configuration so that its
   # `lib` can be read from `config._module.args`.
   probeModule =
@@ -112,8 +144,11 @@ let
       _module.args.evalancheLib = lib;
     };
 
-  # The fields that every kind shares: hints, budget, libRoot and the
-  # selection. `select` is the `--select` override or null.
+  # The fields that every kind shares: hints, budget, libRoot, the
+  # selection and the derived paths. `select` is the `--select` override or
+  # null, and `derived` the `--derived` or `--no-derived` override or null.
+  # `derivedDefault` is a function, so a field or a flag never evaluates
+  # the configuration to find the default.
   common =
     {
       name,
@@ -122,6 +157,8 @@ let
       libSource,
       select,
       selectField,
+      derived,
+      derivedDefault,
     }:
     let
       detected = detectLibRoot lib;
@@ -163,6 +200,23 @@ let
           "field"
         else
           null;
+      # The derived paths, compared by `merge` and `differential` and
+      # forced by every property (#63). `--derived` and `--no-derived`
+      # replace the field, and the field replaces the default.
+      derived =
+        if derived != null then
+          derived
+        else if raw ? derived then
+          raw.derived
+        else
+          derivedDefault null;
+      derivedSource =
+        if derived != null then
+          "flag"
+        else if raw ? derived then
+          "field"
+        else
+          "default";
     };
 
   # The error of the fields every kind shares, or null.
@@ -178,6 +232,8 @@ let
       "attribute `hints` must be an attrset, got a ${typeName raw.hints}"
     else if raw ? budget && budgetError raw.budget != null then
       budgetError raw.budget
+    else if raw ? derived && derivedError "attribute `derived`" raw.derived != null then
+      derivedError "attribute `derived`" raw.derived
     else
       null;
 
@@ -191,6 +247,7 @@ let
       defaultLib,
       defaultLibSource,
       select ? null,
+      derived ? null,
     }:
     let
       kind = raw.kind or "modules";
@@ -207,10 +264,18 @@ let
           defaultLib
           defaultLibSource
           select
+          derived
           ;
       }
     else if kind == "configuration" then
-      normaliseConfiguration { inherit name raw select; }
+      normaliseConfiguration {
+        inherit
+          name
+          raw
+          select
+          derived
+          ;
+      }
     else
       fail name "attribute `kind` has the unknown value \"${kind}\", expected \"modules\" or \"configuration\"";
 
@@ -233,6 +298,7 @@ let
       defaultLib,
       defaultLibSource,
       select,
+      derived,
     }:
     let
       lib = raw.lib or defaultLib;
@@ -264,9 +330,11 @@ let
           raw
           lib
           select
+          derived
           ;
         libSource = if raw ? lib then "target" else defaultLibSource;
         selectField = null;
+        derivedDefault = _: [ ];
       }
       // {
         kind = "modules";
@@ -291,6 +359,7 @@ let
       name,
       raw,
       select,
+      derived,
     }:
     let
       configuration = raw.configuration;
@@ -332,10 +401,16 @@ let
       fail name (commonError raw)
     else
       common {
-        inherit name raw select;
+        inherit
+          name
+          raw
+          select
+          derived
+          ;
         lib = (extend [ ])._module.args.evalancheLib;
         libSource = "configuration";
         selectField = raw.options or null;
+        derivedDefault = _: defaultDerived (extend [ ]).config;
       }
       // {
         kind = "configuration";
@@ -349,6 +424,7 @@ let
     "hints"
     "budget"
     "libRoot"
+    "derived"
   ];
 
   unknownAttr =
@@ -376,6 +452,20 @@ let
       null
     else
       "${what} names `${pinnedLib.showOption (builtins.head bad)}`, which is not an option or a set of options";
+
+  # The error of a derived path that names nothing in the configuration, or
+  # null.
+  derivedPathError =
+    target:
+    let
+      config = (target.extend [ ]).config;
+      what = if target.derivedSource == "flag" then "`--derived`" else "attribute `derived`";
+      bad = builtins.filter (path: !pinnedLib.hasAttrByPath path config) target.derived;
+    in
+    if target.derived == [ ] || bad == [ ] then
+      null
+    else
+      "${what} names `${pinnedLib.showOption (builtins.head bad)}`, which is not an attribute of the configuration";
 
   flakeDefaults =
     flake:
@@ -480,12 +570,13 @@ in
 rec {
   inherit errorMarker;
 
-  # `select` is the `--select` override in each of these, or null.
+  # `select` is the `--select` override in each of these, or null, and
+  # `derived` the `--derived` or `--no-derived` override, or null.
   fromFlake =
-    ref: flake: name: select:
+    ref: flake: name: select: derived:
     normalise (
       {
-        inherit name select;
+        inherit name select derived;
         raw = pick "flake `${ref}`" (flakeTargets ref flake) name;
       }
       // flakeDefaults flake
@@ -493,7 +584,7 @@ rec {
 
   # A dotted fragment, `FLAKEREF#a.b.c`, read as an attribute path.
   fromFlakePath =
-    ref: flake: path: select:
+    ref: flake: path: select: derived:
     let
       raw = atPath ref flake path;
       name = pinnedLib.showOption path;
@@ -503,26 +594,31 @@ rec {
     else
       normalise (
         {
-          inherit name raw select;
+          inherit
+            name
+            raw
+            select
+            derived
+            ;
         }
         // flakeDefaults flake
       );
 
   fromFile =
-    file: name: select:
+    file: name: select: derived:
     normalise (
       {
-        inherit name select;
+        inherit name select derived;
         raw = pick "target file `${toString file}`" (fileTargets file) name;
       }
       // pinnedDefaults
     );
 
   fromPaths =
-    name: paths: select:
+    name: paths: select: derived:
     normalise (
       {
-        inherit name select;
+        inherit name select derived;
         raw.modules = paths ++ map missingArgModule paths;
       }
       // pinnedDefaults
@@ -530,24 +626,29 @@ rec {
 
   listFlake =
     ref: flake:
-    map (name: describe (fromFlake ref flake name null)) (builtins.attrNames (flakeTargets ref flake));
+    map (name: describe (fromFlake ref flake name null null)) (
+      builtins.attrNames (flakeTargets ref flake)
+    );
 
   listFile =
-    file: map (name: describe (fromFile file name null)) (builtins.attrNames (fileTargets file));
+    file: map (name: describe (fromFile file name null null)) (builtins.attrNames (fileTargets file));
 
   inherit describe;
 
   # What loading reads: the description, the root of the lib in use, the
-  # target budget, the selection, and whether the target declares
-  # `assertions`. A selection that names something the target lacks is a
-  # target error here.
+  # target budget, the selection, the derived paths, and whether the target
+  # declares `assertions`. A selection or a derived path that names
+  # something the target lacks is a target error here.
   loadInfo =
     target:
     let
       error = selectionError target;
+      pathError = derivedPathError target;
     in
     if error != null then
       fail target.name error
+    else if pathError != null then
+      fail target.name pathError
     else
       describe target
       // {
@@ -557,6 +658,8 @@ rec {
           budget
           select
           selectSource
+          derived
+          derivedSource
           ;
         # Loading evaluates the modules of a `modules` target only for a
         # selection, since a flake input that loading does not read is
@@ -593,6 +696,12 @@ rec {
   # configuration is checked with `lib.asserts.checkAssertWarn` first, so
   # that a failed assertion fails the evaluation. A configuration target
   # reads its `lib` from the probe module of the same evaluation.
+  #
+  # With derived paths the result is `{ value; derived; }`, where `value`
+  # is the forced configuration and `derived` comes from `forcing.derive`.
+  # `deepSeq` forces `value` first, so an error in the selection shows
+  # before an error in a derived path, although `--json` prints `derived`
+  # first. Without derived paths the result is the forced configuration.
   evaluate =
     target: generated:
     let
@@ -606,10 +715,17 @@ rec {
             config
         else
           config;
+      value = forcing.force (
+        if target.select == null then checked else forcing.select result.options target.select checked
+      );
     in
-    forcing.force (
-      if target.select == null then checked else forcing.select result.options target.select checked
-    );
+    if target.derived == [ ] then
+      value
+    else
+      builtins.deepSeq value {
+        inherit value;
+        derived = forcing.derive result.config target.derived;
+      };
 
   # The option schema of a target. `args` holds the optional arguments of
   # `schema.nix`, such as `fingerprintDepth`. The selection limits the

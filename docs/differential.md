@@ -90,7 +90,11 @@ one evaluator, chosen in this order.
 
 1. **Every group succeeds** with unequal values: the deepest declared option
    holding the first differing value path, as in `merge`. Other differing
-   options are listed in the block and stay out of the signature.
+   options are listed in the block and stay out of the signature. When the
+   configuration values agree and the derived values of #63 differ, the
+   signature has `derived` and `derivation` in place of `option`, as
+   [configuration.md](configuration.md#comparison) describes, and each
+   evaluator line ends with its value at the derived path.
 2. **A group has a class with a message**: the first such group in group
    order, and its first evaluator by name. Its message, option and innermost
    target frame are used, as for `valid-input`. Without a target frame, as
