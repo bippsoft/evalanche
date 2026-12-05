@@ -464,7 +464,8 @@
 
           # The harness and outcome tests run both evaluators. They read the
           # host store and need only a state directory of their own. The
-          # budget tests read the memory fixtures and this host's memory.
+          # budget tests read the memory fixtures and this host's memory. The
+          # export tests run no evaluator.
           harness =
             pkgs.runCommand "evalanche-harness"
               (
@@ -482,6 +483,7 @@
                       ./tests/test_harness.py
                       ./tests/test_outcome.py
                       ./tests/test_budget.py
+                      ./tests/test_export.py
                       ./tests/fixtures/memory
                     ];
                   };
@@ -490,7 +492,7 @@
               )
               ''
                 export NIX_STATE_DIR=$TMPDIR/state
-                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_harness.py $src/tests/test_outcome.py $src/tests/test_budget.py
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_harness.py $src/tests/test_outcome.py $src/tests/test_budget.py $src/tests/test_export.py
                 touch $out
               '';
         }

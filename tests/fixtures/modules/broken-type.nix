@@ -1,11 +1,9 @@
-# An option type whose `functor` cannot be read, like the type of
-# `services.autorandr` at the pinned nixpkgs.
+# A root freeform type whose `functor` cannot be read. The abort falls
+# outside the walk of any root option, so the export fails as a whole.
 { lib, ... }:
 {
-  options.broken = lib.mkOption {
-    type = lib.mkOptionType {
-      name = "broken";
-      functor = throw "broken functor";
-    };
+  config._module.freeformType = lib.mkOptionType {
+    name = "broken";
+    functor = throw "broken functor";
   };
 }

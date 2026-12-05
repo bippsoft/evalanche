@@ -485,7 +485,8 @@
       "visible": true
     }
   ],
-  "schemaVersion": 2,
+  "schemaVersion": 3,
+  "skipped": [],
   "types": {
     "anything-ddbda63cf1a3": {
       "deprecationMessage": null,

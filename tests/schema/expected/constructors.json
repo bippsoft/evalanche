@@ -173,7 +173,8 @@
       "visible": true
     }
   ],
-  "schemaVersion": 2,
+  "schemaVersion": 3,
+  "skipped": [],
   "types": {
     "attrTag-d53110c7238c": {
       "deprecationMessage": null,

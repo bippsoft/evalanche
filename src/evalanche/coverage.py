@@ -22,6 +22,12 @@ Reasons:
   keeps `merge.permute` from moving an option, added by `merge.order_unknown`
   when the run selects `permute`. The note holds the hints that turn
   `permute` on for it.
+- `eval-error`: a root option the schema export skipped, since reading its
+  type metadata aborted an evaluator or passed the export limits. The note
+  holds the error line of each evaluator that skipped it.
+- `export-mismatch`: a root option the schema export skipped, since its
+  entry differs between evaluators. The note holds each group of evaluators
+  that agree and the type id they gave.
 
 Consequences:
 
@@ -34,6 +40,9 @@ Consequences:
   the options its type declares.
 - `merge.permute does not move it`: the option is generated, and `permute`
   leaves its definitions in place.
+
+A skipped option is not in the schema, so it is left at its default or has
+none, like the nearest option of any other entry.
 
 With `--strict`, any entry other than `high-rejection` and `order-unknown`
 stops the run before the first evaluation, and `blocking` returns those
@@ -57,6 +66,8 @@ from evalanche.strategies import (
 
 HIGH_REJECTION = "high-rejection"
 ORDER_UNKNOWN = "order-unknown"
+EVAL_ERROR = "eval-error"
+EXPORT_MISMATCH = "export-mismatch"
 # The reasons `--strict` lets through.
 NOT_BLOCKING = frozenset((HIGH_REJECTION, ORDER_UNKNOWN))
 
@@ -95,8 +106,11 @@ class Entry:
         }
 
     def line(self) -> str:
-        """The text form. Only an `order-unknown` entry shows its note,
-        which is the hint to add."""
+        """The text form. An `order-unknown` entry shows its note, which is
+        the hint to add. An `eval-error` or `export-mismatch` entry, whose
+        type is not in the schema, shows its note in place of the type name."""
+        if self.reason in (EVAL_ERROR, EXPORT_MISMATCH):
+            return f"{self.path}  {self.reason}  {self.consequence}  {self.note}"
         text = f"{self.path}  {self.name}  {self.reason}  {self.consequence}"
         if self.reason == ORDER_UNKNOWN and self.note:
             text += f"  hint {self.note}"
@@ -209,10 +223,35 @@ def build(analysis: Analysis) -> list[Entry]:
                     walk(child, path, option, stack)
 
     walk_options(analysis.options, (), ())
+    for item in analysis.schema.get("skipped") or ():
+        entries.append(skipped_entry(item))
     if analysis.freeform is not None:
         root = Option(path=(), type=analysis.freeform, has_default=True, read_only=False)
         walk(analysis.freeform, (), root, ())
     return entries
+
+
+def skipped_entry(item: dict) -> Entry:
+    """The coverage entry of a root option the schema export skipped. An
+    abort on any evaluator makes it `eval-error`, and otherwise its entry
+    differed between evaluators."""
+    if item["errors"]:
+        reason = EVAL_ERROR
+        note = ", ".join(f"{name}: {line}" for name, line in item["errors"].items())
+    else:
+        reason = EXPORT_MISMATCH
+        note = ", ".join(
+            "+".join(group["evaluators"]) + f": {group['type']}" for group in item["differs"]
+        )
+    return Entry(
+        path=show_path(item["path"]),
+        name="",
+        functor=None,
+        description=None,
+        reason=reason,
+        consequence=LEFT_AT_DEFAULT if item["hasDefault"] else NO_DEFAULT,
+        note=note,
+    )
 
 
 def blocking(entries: Iterable[Entry]) -> list[Entry]:

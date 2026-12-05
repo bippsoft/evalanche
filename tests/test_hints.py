@@ -147,7 +147,7 @@ def greeter():
     """The `greeter` target with its hints resolved."""
     loaded = targets.load(CPPNIX, targets.from_file(str(TARGETS), "greeter"))
     hint_set = hints.read(CPPNIX, loaded, [], False)
-    schema = json.loads(cli.export_schema(CPPNIX, loaded, cli.DEFAULT_FINGERPRINT_DEPTH))
+    schema = cli.export_schema(EVALUATORS[:1], loaded, cli.DEFAULT_FINGERPRINT_DEPTH)
     table = hints.resolve(hint_set, schema, CPPNIX, loaded)
     return loaded, schema, table
 
@@ -224,7 +224,7 @@ def test_order_independent_is_exposed(greeter):
 def resolved(name: str):
     loaded = targets.load(CPPNIX, targets.from_file(str(TARGETS), name))
     hint_set = hints.read(CPPNIX, loaded, [], False)
-    schema = json.loads(cli.export_schema(CPPNIX, loaded, cli.DEFAULT_FINGERPRINT_DEPTH))
+    schema = cli.export_schema(EVALUATORS[:1], loaded, cli.DEFAULT_FINGERPRINT_DEPTH)
     return Analysis(schema), hints.resolve(hint_set, schema, CPPNIX, loaded)
 
 

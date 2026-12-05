@@ -244,7 +244,7 @@ def test_range_hint_near_misses_are_found():
 def hinted():
     loaded = targets.load(CPPNIX, targets.from_file(str(TARGETS), "hinted"))
     hint_set = hints.read(CPPNIX, loaded, [], False)
-    schema = json.loads(cli.export_schema(CPPNIX, loaded, cli.DEFAULT_FINGERPRINT_DEPTH))
+    schema = cli.export_schema(EVALUATORS[:1], loaded, cli.DEFAULT_FINGERPRINT_DEPTH)
     table = hints.resolve(hint_set, schema, CPPNIX, loaded)
     return schema, table
 

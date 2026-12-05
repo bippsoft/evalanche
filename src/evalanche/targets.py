@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
@@ -689,11 +690,20 @@ def evaluation_expression(target: Target, generated: tuple[str, ...] = ()) -> st
     return f"{loader()}.evaluate {target.expression} [ {files} ]"
 
 
-def schema_expression(target: Target, fingerprint_depth: int) -> str:
-    """The option schema of `target`, exported by `schema.nix`."""
+def nix_option_path(path: Iterable[str]) -> str:
+    """An option path as a Nix list of strings."""
+    return "[ " + " ".join(nix_string(name) for name in path) + " ]"
+
+
+def schema_expression(
+    target: Target, fingerprint_depth: int, after: tuple[str, ...] | None = None
+) -> str:
+    """The option schema of `target`, exported by `schema.nix`. With
+    `after` the export resumes after that root option."""
+    resume = "" if after is None else f" after = {nix_option_path(after)};"
     return (
         f"{loader()}.schema {target.expression} "
-        f"{{ fingerprintDepth = {fingerprint_depth}; }}"
+        f"{{ fingerprintDepth = {fingerprint_depth};{resume} }}"
     )
 
 

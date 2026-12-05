@@ -233,6 +233,8 @@ a node already on its path, so a recursive type is reported once.
 | `partial-deferred` | every `deferredModule` |
 | `high-rejection` | added by the run for a path refused too often |
 | `order-unknown` | added when the run selects `merge.permute`, for an option a custom type keeps `permute` from moving |
+| `eval-error` | a root option the schema export skipped after an abort |
+| `export-mismatch` | a root option the schema export skipped since its entry differs between evaluators |
 
 The consequence follows from the nearest enclosing option. When that option
 can never be defined, the consequence is `left at default` or
@@ -254,6 +256,16 @@ outermost node at each of its paths in the option, and names every such
 path, joined by `and`. Under `nullOr` it is not, and only the type form is
 offered. The type form is left out when a path hint pins `orderIndependent`
 to `false` at one of those paths, since the path hint wins there.
+An `eval-error` entry is a root option that the schema export skipped after
+an abort, as
+`docs/schema.md` describes. Its type was never read, so the line shows the
+error line of each evaluator that skipped it in place of the type name, as in
+`broken  eval-error  left at default  cppnix: attribute 'noSuchFunctor' missing, lix: attribute 'noSuchFunctor' missing`.
+The JSON report carries the same text as the entry's `note`. An
+`export-mismatch` entry shows each group of evaluators that agree and the type
+id they gave, as in
+`version  export-mismatch  left at default  cppnix: enum-3fc6bcbc1520, lix: enum-1f0cfc6406a5`.
+
 An option whose subtree is order-dependent for another reason, such as a
 `listOf`, gets no entry, since no hint would let `permute` move it. An option
 with two such custom types gets one entry per type, and needs both hints.

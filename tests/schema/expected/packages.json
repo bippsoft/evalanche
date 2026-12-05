@@ -23,7 +23,8 @@
       "visible": true
     }
   ],
-  "schemaVersion": 2,
+  "schemaVersion": 3,
+  "skipped": [],
   "types": {
     "package-766eabb05cfc": {
       "deprecationMessage": null,

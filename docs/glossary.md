@@ -18,6 +18,7 @@ arrives with [#26][i26].
 [c23]: https://github.com/bippsoft/evalanche/issues/23#issuecomment-7245718693
 [c24]: https://github.com/bippsoft/evalanche/issues/24#issuecomment-7248290778
 [c29]: https://github.com/bippsoft/evalanche/issues/29#issuecomment-7248239471
+[c31]: https://github.com/bippsoft/evalanche/issues/31#issuecomment-7404071741
 [c30]: https://github.com/bippsoft/evalanche/issues/30#issuecomment-7250049851
 [c39]: https://github.com/bippsoft/evalanche/issues/39#issuecomment-7246255328
 [c40]: https://github.com/bippsoft/evalanche/issues/40#issuecomment-7248468242
@@ -38,6 +39,7 @@ arrives with [#26][i26].
 [i64]: https://github.com/bippsoft/evalanche/issues/64
 [i78]: https://github.com/bippsoft/evalanche/issues/78
 [i83]: https://github.com/bippsoft/evalanche/issues/83
+[i85]: https://github.com/bippsoft/evalanche/issues/85
 
 ## Adding field
 
@@ -167,7 +169,8 @@ rate. Each entry carries a path, a type, a reason and a consequence. The list
 is printed at the top of every report. Settled in [#17][c17]. Under `--strict`
 a target that loads but has a coverage entry stops with exit `3`, as revised in
 [#15][c15c]. `high-rejection` and `order-unknown` entries are let through, as
-built in [#64][i64].
+built in [#64][i64]. A skipped option of the schema export is an `eval-error`
+or `export-mismatch` entry, as built in [#85][i85].
 
 ## Covered by hint
 
@@ -292,6 +295,12 @@ outcome. Settled in [#19][c19].
 An outcome class that never forms a signature and never affects the exit code.
 The classes are `success`, `rejected`, `assertion-failed` and `coverage-gap`,
 settled in [#16][c16], and `expected-error`, added in [#19][c19].
+
+## Export limits
+
+The limits of one schema export pass. A pass is killed when no trace line
+arrives for 60 s, and its heap is capped at `4G`. `--export-timeout` and
+`--export-heap` replace them. Settled in [#31][c31] and built in [#85][i85].
 
 ## Failure signature
 
@@ -812,6 +821,16 @@ corpus entry. Settled in [#20][c20].
 shrunk merge case. It removes empty modules and spare wrappers from the base
 modules while the case still gives its signature, and draws nothing from
 Hypothesis. Built in [#62][i62].
+
+## Skipped option
+
+A root option the schema export leaves out because reading its type
+metadata aborted an evaluator or passed the export limits, or because its
+entry differs between evaluators. Every evaluator exports, the skipped set is
+the union over them, and each skipped option gets a coverage entry that
+`--strict` refuses. It is `eval-error` with the error lines after an abort and
+`export-mismatch` with the type ids of each group after a difference. Settled
+in [#31][c31] and built in [#85][i85].
 
 ## Spare wrapper
 

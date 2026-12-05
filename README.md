@@ -84,7 +84,10 @@ directory, or of `FLAKEREF` or `-f FILE`. With `--json` it prints an array of
 `{ name, kind, lib }`.
 
 `evalanche schema TARGET` prints the option tree of a target as JSON. It takes
-the same target forms and `--fingerprint-depth N`, which defaults to 3.
+the same target forms and `--fingerprint-depth N`, which defaults to 3. Every
+evaluator exports. A root option whose type metadata aborts the export, or
+whose export differs between evaluators, is skipped and listed in the JSON, and `--export-timeout SECONDS` and `--export-heap SIZE` bound each
+export pass on `schema`, `fuzz` and `replay`.
 
 The exit code is `0` when no failure was found, `1` when at least one failure
 was found, and `2` for a usage error or a target error. A target whose

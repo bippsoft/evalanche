@@ -595,7 +595,89 @@ def test_schema_export_failure_is_a_target_error():
         result.stderr
     )
     assert "cppnix: broken functor" in result.stderr
-    assert "broken-type.nix:8:17" in result.stderr
+    assert "broken-type.nix:7:15" in result.stderr
+
+
+def evaluator_names() -> list[str]:
+    """The names of the evaluators a run uses, in order, as `--version`
+    prints them after the evalanche line."""
+    result = evalanche("--version")
+    assert result.returncode == 0, result.stderr
+    return [line.split(":", 1)[0] for line in result.stdout.splitlines()[1:]]
+
+
+MISSING = "attribute 'noSuchFunctor' missing"
+
+
+def test_schema_skips_a_root_option_whose_type_aborts():
+    """`missing-functor.nix` exports on every evaluator as its two intact
+    options, with the third in `skipped`."""
+    names = evaluator_names()
+    result = evalanche("schema", "modules/missing-functor.nix")
+    assert result.returncode == 0, result.stderr
+    schema = json.loads(result.stdout)
+    kept = evalanche("schema", "modules/missing-functor-kept.nix")
+    assert kept.returncode == 0, kept.stderr
+    expected = json.loads(kept.stdout)
+    assert schema["skipped"] == [
+        {
+            "path": ["broken"],
+            "hasDefault": True,
+            "errors": {name: MISSING for name in names},
+            "differs": [],
+        }
+    ]
+    assert {**schema, "skipped": []} == expected
+    note = ", ".join(f"{name}: {MISSING}" for name in names)
+    assert f"skipped broken  eval-error  left at default  {note}\n" in result.stderr
+
+
+def test_skipped_root_option_is_a_coverage_entry():
+    names = evaluator_names()
+    result = fuzz("--strict", "modules/missing-functor.nix")
+    assert result.returncode == 3, result.stderr
+    assert "coverage, 1 option without full strategy" in result.stderr
+    note = ", ".join(f"{name}: {MISSING}" for name in names)
+    assert f"  broken  eval-error  left at default  {note}\n" in result.stderr
+
+
+def test_schema_skips_a_root_option_whose_export_differs():
+    """`version-enum.nix` declares an enum of `builtins.nixVersion`, so its
+    type differs between the evaluators and every one of them skips it."""
+    names = evaluator_names()
+    result = evalanche("schema", "modules/version-enum.nix")
+    assert result.returncode == 0, result.stderr
+    schema = json.loads(result.stdout)
+    assert [o["path"] for o in schema["options"]] == [["kept"]]
+    assert list(schema["types"]) == [schema["options"][0]["type"]]
+    [item] = schema["skipped"]
+    assert item["path"] == ["version"]
+    assert item["errors"] == {}
+    assert [group["evaluators"] for group in item["differs"]] == [[name] for name in names]
+    types = [group["type"] for group in item["differs"]]
+    assert len(set(types)) == len(names)
+    assert all(t.startswith("enum-") for t in types)
+    note = ", ".join(f"{name}: {t}" for name, t in zip(names, types))
+    assert f"skipped version  export-mismatch  left at default  {note}\n" in result.stderr
+
+
+def test_export_mismatch_is_a_coverage_entry():
+    result = fuzz("--strict", "modules/version-enum.nix")
+    assert result.returncode == 3, result.stderr
+    assert "coverage, 1 option without full strategy" in result.stderr
+    assert f"  version  export-mismatch  left at default  {evaluator_names()[0]}: enum-" in (
+        result.stderr
+    )
+
+
+def test_export_flags():
+    result = evalanche(
+        "schema", "--export-timeout", "30", "--export-heap", "none", "modules/port.nix"
+    )
+    assert result.returncode == 0, result.stderr
+    result = evalanche("schema", "--export-heap", "lots", "modules/port.nix")
+    assert result.returncode == 2
+    assert "expected a size such as 512M" in result.stderr
 
 
 def test_schema_bad_target_is_a_target_error():

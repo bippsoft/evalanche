@@ -215,8 +215,8 @@ evalanche replay [ID ...]
   `--hints` files, and `--no-hints` drops the target's own hints. Without
   them the stored values apply. A moved hints file is a target error unless
   `--hints` is given.
-- `--corpus`, `--nix-bin`, `--json`, `--jobs`, `--eval-timeout` and
-  `--heap` work as in `fuzz`. `--no-corpus` is a usage error, since replay
+- `--corpus`, `--nix-bin`, `--json`, `--jobs`, `--eval-timeout`, `--heap`,
+  `--export-timeout` and `--export-heap` work as in `fuzz`. `--no-corpus` is a usage error, since replay
   reads the corpus.
 - `--retire` deletes retired entries, described below.
 - `--seed`, `--max-examples`, `--time-budget` and `--property` are usage

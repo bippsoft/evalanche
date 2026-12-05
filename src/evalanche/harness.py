@@ -27,7 +27,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -76,6 +76,9 @@ PASSTHROUGH_ENV = (
 # recognises a native stack overflow. It is plain text on stderr, not an
 # `@nix` line, since the handler bypasses the logger. They then exit 1.
 STACK_OVERFLOW_LINE = "error: stack overflow (possible infinite recursion)"
+
+# The start of the `msg` of a `builtins.trace` line on both evaluators.
+TRACE_PREFIX = "trace: "
 
 # Seconds to wait for a killed process group to disappear.
 GROUP_EXIT_GRACE = 5.0
@@ -138,12 +141,15 @@ class Limits:
     heap. `wrapper` is an argv prefix that runs the evaluator under a further
     limit, such as `address_space_wrapper` or `cgroup_wrapper` on Linux. The
     wrapper must exec the evaluator in place so that the process it starts
-    stays the group leader.
+    stays the group leader. `idle` is in seconds, or `None`. When it is set,
+    the harness kills the group once no stderr line has arrived for that
+    long, and the result shows it as a timeout.
     """
 
     timeout: float | None = DEFAULT_TIMEOUT
     heap: str | None = DEFAULT_HEAP
     wrapper: tuple[str, ...] = ()
+    idle: float | None = None
 
 
 def address_space_wrapper(limit_bytes: int) -> tuple[str, ...]:
@@ -180,7 +186,9 @@ class Evaluation:
     follow `FIXED_SETTINGS`, and `env` applies over the isolated
     environment. When stdout and stderr together pass `output_limit` bytes
     the harness kills the process group. A stderr line longer than
-    `line_limit` bytes is skipped and recorded in the result.
+    `line_limit` bytes is skipped and recorded in the result. `on_trace`
+    receives the text of each `builtins.trace` line as it arrives, without
+    its `trace: ` prefix.
     """
 
     evaluator: Evaluator
@@ -193,6 +201,7 @@ class Evaluation:
     output_limit: int = DEFAULT_OUTPUT_LIMIT
     line_limit: int = DEFAULT_LINE_LIMIT
     json: bool = False
+    on_trace: Callable[[str], None] | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -512,7 +521,10 @@ class _Stderr:
     longer than `line_limit` is skipped to its end.
     """
 
-    def __init__(self, stream, budget: _Budget, line_limit: int):
+    def __init__(self, stream, budget: _Budget, line_limit: int, on_trace=None):
+        self.on_trace = on_trace
+        # The monotonic time of the last line, read by the idle watchdog.
+        self.last_line = time.monotonic()
         self.plain: list[bytes] = []
         self.plain_size = 0
         self.truncated = False
@@ -529,6 +541,7 @@ class _Stderr:
                 line = stream.readline(self.line_limit + 1)
                 if not line:
                     return
+                self.last_line = time.monotonic()
                 within = self.budget.take(len(line))
                 if len(line) > self.line_limit and not line.endswith(b"\n"):
                     self.line_limit_exceeded = True
@@ -540,6 +553,8 @@ class _Stderr:
                 message = parse_message(line)
                 if message is not None:
                     self.errors.add(message)
+                    if self.on_trace is not None and message.msg.startswith(TRACE_PREFIX):
+                        self.on_trace(message.msg[len(TRACE_PREFIX) :])
                 elif not line.startswith(b"@nix "):
                     self._keep(line)
                     plain = plain_message(line)
@@ -629,13 +644,24 @@ def evaluate(evaluation: Evaluation) -> RawResult:
 
     budget = _Budget(evaluation.output_limit, lambda: kill(None))
     stdout = _Stdout(proc.stdout, budget)
-    stderr = _Stderr(proc.stderr, budget, evaluation.line_limit)
+    stderr = _Stderr(proc.stderr, budget, evaluation.line_limit, evaluation.on_trace)
 
     timer = None
     if evaluation.limits.timeout is not None:
         timer = threading.Timer(evaluation.limits.timeout, on_timeout)
         timer.daemon = True
         timer.start()
+    finished = threading.Event()
+    idle = evaluation.limits.idle
+    if idle is not None:
+
+        def watch() -> None:
+            while not finished.wait(min(idle, 1.0)):
+                if time.monotonic() - stderr.last_line > idle:
+                    kill(timed_out)
+                    return
+
+        threading.Thread(target=watch, daemon=True).start()
     try:
         # Wait without reaping, then reap under the lock.
         os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
@@ -643,6 +669,7 @@ def evaluate(evaluation: Evaluation) -> RawResult:
             _, status, rusage = os.wait4(proc.pid, 0)
             leader_alive = False
     finally:
+        finished.set()
         if timer is not None:
             timer.cancel()
     elapsed = time.monotonic() - start

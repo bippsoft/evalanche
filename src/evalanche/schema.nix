@@ -22,6 +22,11 @@
   # Option-path prefixes to export, such as `[ [ "services" "nginx" ] ]`.
   # `null` exports every option. Only the selected subtrees are forced.
   select ? null,
+  # Root option paths left out of the export, and the root option after
+  # which the export resumes. The driver in `export.py` sets both after an
+  # abort.
+  skip ? [ ],
+  after ? null,
 }:
 let
   inherit (target) lib;
@@ -366,18 +371,72 @@ let
     else
       lib.foldl' lib.recursiveUpdate { } (map (selectPrefix ev.options) select);
 
-  root = walkOptions [ ] (collectOptions [ ] selected);
+  # Root options in path order, from the one after `after`, without `skip`.
+  allRoots = collectOptions [ ] selected;
+  resumed =
+    if after == null then
+      allRoots
+    else
+      let
+        i = lib.lists.findFirstIndex (o: o.path == after) null allRoots;
+      in
+      if i == null then
+        throw "root option `${lib.showOption after}' to resume after is not in the export"
+      else
+        lib.drop (i + 1) allRoots;
+  roots = map (o: o // { result = walk [ ] o.option.type; }) (
+    filter (o: !(lib.elem o.path skip)) resumed
+  );
+
+  # Each root option is walked in order between two trace lines. The first
+  # names the option before its walk, so after an abort the last one names
+  # the option to skip. The second holds its entry and the types new to this
+  # pass, so the driver keeps the work done before an abort. A record is
+  # one `trace:` line holding `evalanche-schema` and a JSON object.
+  record = r: "evalanche-schema ${toJSON r}";
+  rootTable = foldl' (
+    acc: o:
+    builtins.trace
+      (record {
+        start = o.path;
+        hasDefault = o.option ? default;
+      })
+      (
+        let
+          table = mergeTables [
+            acc
+            o.result.table
+          ];
+          new = removeAttrs o.result.table (attrNames (builtins.intersectAttrs o.result.table acc));
+        in
+        builtins.seq table (
+          builtins.trace (record {
+            done = o.path;
+            entry = optionEntry o o.result.id;
+            types = new;
+          }) table
+        )
+      )
+  ) { } roots;
+
   rootFreeform = ev._module.freeformType or null;
-  freeform = if rootFreeform == null then null else walk [ ] rootFreeform;
+  freeform =
+    if rootFreeform == null then
+      null
+    else
+      builtins.trace (record { freeform = true; }) (walk [ ] rootFreeform);
 in
 assert checkTarget;
-{
-  schemaVersion = 2;
+builtins.seq rootTable {
+  schemaVersion = 3;
+  # The root options the export skipped. The driver fills it in, since only
+  # it sees the abort that made it skip one.
+  skipped = [ ];
   inherit fingerprintDepth;
-  options = root.entries;
+  options = map (o: optionEntry o o.result.id) roots;
   freeformType = if freeform == null then null else freeform.id;
   types = mergeTables [
-    root.table
+    rootTable
     (if freeform == null then { } else freeform.table)
   ];
 }

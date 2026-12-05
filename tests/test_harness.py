@@ -253,6 +253,38 @@ class HarnessCases:
             pid = int((self.tmp / f"{name}.pid").read_text())
             self.assertFalse(pid_exists(pid), f"{name} {pid} survived the timeout")
 
+    def test_idle_timeout_kills_a_silent_evaluation(self):
+        traces = []
+        start = time.monotonic()
+        result = self.run_expr(
+            'builtins.trace "before" (builtins.exec [ "/bin/sh" "-c" "sleep 600" ])',
+            limits=Limits(timeout=None, idle=1.0),
+            options=UNSAFE_EXEC,
+            env=HOST_PATH,
+            on_trace=traces.append,
+        )
+        self.assertTrue(result.timed_out)
+        self.assertEqual(result.signal, signal.SIGKILL)
+        # The watchdog checks once a second, so the kill lands between 1 s
+        # and 2 s. With 16 copies on 12 busy cores it took 2.2 s at most.
+        self.assertLess(time.monotonic() - start, 10.0)
+        self.assertEqual(traces, ["before"])
+
+    def test_idle_timeout_restarts_on_each_line(self):
+        # The run outlasts the idle timeout while no gap comes near it. With
+        # 16 copies on 12 busy cores the first line came after 0.15 s at
+        # most and the longest gap was 0.66 s, against 0.5 s of sleep.
+        script = "for i in 1 2 3 4; do echo line >&2; sleep 1; done; echo 1"
+        result = self.run_expr(
+            f'builtins.exec [ "/bin/sh" "-c" "{script}" ]',
+            limits=Limits(timeout=None, idle=3.0),
+            options=UNSAFE_EXEC,
+            env=HOST_PATH,
+        )
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertFalse(result.timed_out)
+        self.assertGreaterEqual(result.elapsed, 4.0)
+
     def test_stray_child_after_exit(self):
         result = self.run_expr(
             'builtins.exec [ "/bin/sh" "-c" "sleep 600 >/dev/null 2>&1 & echo 1" ]',

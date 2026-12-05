@@ -27,6 +27,7 @@ from evalanche import (
     corpus,
     coverage,
     differential,
+    export,
     fuzz,
     harness,
     hints,
@@ -50,7 +51,6 @@ PROPERTIES = ("valid-input", "merge", "differential")
 
 DEFAULT_FINGERPRINT_DEPTH = 3
 GENERATION_FLAGS = ("--seed", "--max-examples", "--time-budget", "--property")
-SCHEMA_OUTPUT_LIMIT = 2**30
 
 
 def property_name(value: str) -> str:
@@ -278,6 +278,24 @@ def parser() -> argparse.ArgumentParser:
         f"{DEFAULT_FINGERPRINT_DEPTH} by default",
     )
 
+    export_flags = argparse.ArgumentParser(add_help=False)
+    export_flags.add_argument(
+        "--export-timeout",
+        type=positive_float,
+        default=export.DEFAULT_IDLE_TIMEOUT,
+        metavar="SECONDS",
+        help="seconds the schema export may spend on one root option before it "
+        f"skips it, {export.DEFAULT_IDLE_TIMEOUT:g} by default",
+    )
+    export_flags.add_argument(
+        "--export-heap",
+        type=heap_size,
+        default=export.DEFAULT_HEAP,
+        metavar="SIZE",
+        help="heap cap of one schema export pass, or `none`, "
+        f"{export.DEFAULT_HEAP} by default",
+    )
+
     target_args = argparse.ArgumentParser(add_help=False)
     target_args.add_argument(
         "target",
@@ -302,6 +320,7 @@ def parser() -> argparse.ArgumentParser:
             limit_flags,
             hint_flags,
             schema_flags,
+            export_flags,
             corpus_flags,
             json_flag,
         ],
@@ -344,6 +363,7 @@ def parser() -> argparse.ArgumentParser:
             derived_flags,
             limit_flags,
             hint_flags,
+            export_flags,
             corpus_flags,
             json_flag,
         ],
@@ -382,7 +402,14 @@ def parser() -> argparse.ArgumentParser:
     )
     commands.add_parser(
         "schema",
-        parents=[target_args, select_flag, evaluator_flags, option_flag, schema_flags],
+        parents=[
+            target_args,
+            select_flag,
+            evaluator_flags,
+            option_flag,
+            schema_flags,
+            export_flags,
+        ],
         help="print the option tree of a target as JSON",
     )
     return top
@@ -488,7 +515,9 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     hint_set = hints.read(cppnix, loaded, args.hints, args.no_hints, options)
     schema = table = None
     if not hint_set.empty or hint_set.python is not None:
-        schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
+        schema = export_schema(
+            chosen, loaded, args.fingerprint_depth, options, export_limits(args)
+        )
         table = hints.resolve(hint_set, schema, cppnix, loaded, options)
         print(
             f"hints: {len(hint_set.entries())} in effect from "
@@ -510,7 +539,9 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         None if run_budget.time_budget is None else time.monotonic() + run_budget.time_budget
     )
     if schema is None:
-        schema = json.loads(export_schema(cppnix, loaded, args.fingerprint_depth, options))
+        schema = export_schema(
+            chosen, loaded, args.fingerprint_depth, options, export_limits(args)
+        )
     all_entries = coverage.build(strategies.Analysis(schema))
     entries, covered = (all_entries, []) if table is None else hints.split_coverage(all_entries, table)
     if merge.PERMUTE in relations:
@@ -887,7 +918,9 @@ def replay_target(args, store: corpus.Corpus, directory: corpus.TargetDir, entri
         loaded = targets.load(chosen[0], target)
         out["ref"]["now"] = replay.locked_ref(loaded)
         hint_set = hints.read(cppnix, loaded, files, no_hints, options)
-        schema = json.loads(export_schema(cppnix, loaded, DEFAULT_FINGERPRINT_DEPTH, options))
+        schema = export_schema(
+            chosen, loaded, DEFAULT_FINGERPRINT_DEPTH, options, export_limits(args)
+        )
         table = None
         if not hint_set.empty or hint_set.python is not None:
             table = hints.resolve(hint_set, schema, cppnix, loaded, options)
@@ -1077,52 +1110,36 @@ def evaluator(args: argparse.Namespace, name: str) -> Evaluator:
 
 
 def run_schema(args: argparse.Namespace) -> int:
-    """Export the option tree of a target under CppNix and print it."""
+    """Export the option tree of a target under every evaluator and print
+    the reference evaluator's schema."""
     target = targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
-    cppnix = evaluator(args, CPPNIX.name)
-    loaded = targets.load(cppnix, target)
-    sys.stdout.write(export_schema(cppnix, loaded, args.fingerprint_depth, user_options(args)))
+    chosen = evaluators(args)
+    loaded = targets.load(chosen[0], target)
+    result = export.export(
+        chosen, loaded, args.fingerprint_depth, user_options(args), export_limits(args)
+    )
+    for item in result.schema["skipped"]:
+        print(f"skipped {coverage.skipped_entry(item).line()}", file=sys.stderr)
+    sys.stdout.write(result.text())
     return EXIT_OK
 
 
+def export_limits(args: argparse.Namespace) -> export.Limits:
+    heap = args.export_heap
+    return export.Limits(idle=args.export_timeout, heap=None if heap == "none" else heap)
+
+
 def export_schema(
-    cppnix: Evaluator,
+    chosen: tuple[Evaluator, ...],
     loaded: targets.LoadedTarget,
     depth: int,
     options: tuple[tuple[str, str], ...] = (),
-) -> str:
-    """The schema JSON of a loaded target, exported under CppNix."""
-    target = loaded.target
-    # A large target takes minutes and hundreds of megabytes to export, so
-    # the export runs without a timeout or a heap cap.
-    result = harness.evaluate(
-        harness.Evaluation(
-            cppnix,
-            harness.Expression(
-                targets.schema_expression(loaded.locked, depth)
-            ),
-            limits=harness.Limits(timeout=None, heap=None),
-            store=loaded.store_option(),
-            options=options,
-            json=True,
-            output_limit=SCHEMA_OUTPUT_LIMIT,
-        )
-    )
-    if result.output_limited:
-        raise RuntimeError(
-            f"the schema of `{target.name}` is larger than {SCHEMA_OUTPUT_LIMIT} bytes"
-        )
-    if result.exit_code != 0:
-        raise targets.TargetError(
-            f"schema export of `{target.name}` failed\n{export_error(result)}"
-        )
-    return result.stdout
-
-
-def export_error(result: harness.RawResult) -> str:
-    """The error of a failed export with the position closest to it."""
-    message = targets.failure_message(result).replace("\nat ", "\n  at ")
-    return f"{result.evaluator}: {message}"
+    limits: export.Limits = export.Limits(),
+) -> dict:
+    """The schema of a loaded target, exported under every evaluator in
+    `chosen`. It is the first evaluator's schema, pruned to the root options
+    any of them skipped."""
+    return export.export(chosen, loaded, depth, options, limits).schema
 
 
 def main(argv: list[str] | None = None) -> int:

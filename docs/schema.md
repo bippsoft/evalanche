@@ -19,10 +19,13 @@ evalanche schema .#nixosConfigurations.web --select services.nginx
 ```
 
 It loads the target with `src/evalanche/targets.nix` and runs the exporter
-under CppNix through the evaluation harness, with no timeout and no heap cap.
-A target that cannot be loaded, or whose export fails, is a target error and
-exits with code `2`. The export does not evaluate `config`, so a target whose
-baseline evaluation fails can still export.
+under every evaluator in parallel through `src/evalanche/export.py`, as
+described under [Skipped root options](#skipped-root-options). It prints the
+schema of the first evaluator in the list, and one stderr line per skipped
+option. A target that cannot be loaded, or whose export fails outside
+the walk of a root option, is a target error and exits with code `2`. The
+export does not evaluate `config`, so a target whose baseline evaluation fails
+can still export. `fuzz` and `replay` export the schema the same way.
 
 The exporter can also be run directly. It takes the target attrset from #15
 and two optional arguments. A `modules` target is
@@ -42,6 +45,10 @@ nix-instantiate --eval --strict --json -E \
   stops at an option or at an attrset of options and does not reach into a
   type. `evalanche schema` passes the target's selection, from the `options`
   attribute of a configuration target or from `--select`.
+- **`skip`**, default `[ ]`: root option paths left out of the export.
+- **`after`**, default `null`: a root option path. The export walks only the
+  root options after it in path order. The driver sets it to resume after a
+  skipped option.
 
 `tests/schema/run.sh` exports every fixture in `tests/schema/fixtures/` under
 both pinned evaluators, compares the two outputs, and compares each with
@@ -51,8 +58,16 @@ files. The flake check `checks.<system>.schema` runs the same comparison.
 ## Shape
 
 The top level holds `schemaVersion`, `fingerprintDepth`, `options`,
-`freeformType` and `types`. `schemaVersion` is `2`, and it rose from `1` when
-type nodes gained `probes`. `options` is the list of root options sorted by
+`freeformType`, `skipped` and `types`. `schemaVersion` is `3`. It rose from `1`
+to `2` when type nodes gained `probes`, and to `3` with `skipped`. `skipped`
+lists the root options the driver skipped in path order, each as
+`{ "path": [...], "hasDefault": <bool>, "errors": {...}, "differs": [...] }`.
+`errors` maps each evaluator that aborted on the option to its error line.
+`differs` is empty for an abort. For an option whose export differs between
+evaluators it holds the groups of evaluators that gave the same entry, each as
+`{ "evaluators": [...], "type": "<id>" }`, with `type` set to `null` for an
+evaluator that did not export the option. The exporter run directly always
+gives `[]`. `options` is the list of root options sorted by
 path. `freeformType` is the id of the root freeform type or `null`. `types`
 maps each id to a type node.
 
@@ -116,10 +131,11 @@ make the export fail with both nodes in the message, and raising the depth is
 the remedy.
 
 On the pinned NixOS option tree, without `services.autorandr`,
-`specialisation` and `virtualisation`, the export holds 17,005 options and
-3,737 types. Depth 3 takes 49 seconds and depth 4 takes 83 seconds with the
-same output, while depth 2 takes 28 seconds and wrongly marks the settings type
-of `services.pgadmin` as recursive. The default is therefore 3. The
+`specialisation` and `virtualisation`, the export held 17,005 options and
+3,737 types when the default was set. Depth 3 took 49 seconds and depth 4 took
+83 seconds with the same output, while depth 2 took 28 seconds and wrongly
+marked the settings type of `services.pgadmin` as recursive. The default is
+therefore 3. The
 depth is the flag `--fingerprint-depth` on both `schema` and `fuzz`, since
 `fuzz` exports the schema internally and has to produce the same ids.
 
@@ -168,17 +184,69 @@ there only when the generator or the report needs it and reading it is safe.
 - **`apply`**: a function. An `apply` that throws on a generated value is a
   target bug that the fuzzer finds without a flag in the schema.
 
-## Errors the exporter cannot catch
+## Skipped root options
 
 A type whose metadata fails with an error that `tryEval` cannot catch aborts
-the whole export. At the pinned revision `services.autorandr` calls
+the evaluation. At the pinned revision `services.autorandr.profiles` calls
 `lib.types.elemTypeFunctor`, which `lib.types` does not export, so reading its
-`functor` fails with `attribute 'elemTypeFunctor' missing`. `specialisation`
-and `virtualisation` embed the full NixOS module list and reach the same type.
-For a `modules` target this is a target error. Option selection in #26 has to
-let `exclude` match paths inside types, such as
-`specialisation.<name>.configuration.services.autorandr`, since root prefixes
-cannot reach them.
+`functor` fails with `attribute 'elemTypeFunctor' missing`. `specialisation`,
+`virtualisation.vmVariant` and `virtualisation.vmVariantWithBootLoader` embed
+the full NixOS module list and reach the same type.
+
+The exporter walks the root options in path order, one at a time. Before each
+walk it writes a trace line `evalanche-schema {"start": <path>, "hasDefault": <bool>}`,
+and after it a line `evalanche-schema {"done": <path>, "entry": <entry>, "types": <nodes>}`
+holding the option's entry and the type nodes new to that pass. The harness
+hands trace lines to the driver as they arrive.
+
+When a pass fails and its last trace line is a `start` line, the driver
+skips that option with the pass's error line. It keeps the entries and types
+of the `done` lines and runs a further pass with `after` set to the skipped
+option, so no option is walked twice. When the last line is a `done` line, or
+there is none, the failure lies outside the walk of a root option, such as in
+`evalModules` or the root freeform type, and it is a target error as before.
+
+Each pass runs under the export limits. The harness kills a pass when no
+stderr line arrives for 60 seconds, and `GC_MAXIMUM_HEAP_SIZE` caps the heap
+at `4G`. Both count like an abort, so the option of the last `start` line is
+skipped with the error line `timed out` or `out of memory`.
+`--export-timeout SECONDS` and `--export-heap SIZE` replace the two, and
+`--export-heap none` drops the cap. They are accepted by `schema`, `fuzz` and
+`replay`.
+
+Every evaluator of the run exports in parallel with its own passes. The
+skipped set is the union over the evaluators, and each evaluator's schema is
+pruned to it by dropping the skipped entries and every type node no longer
+reachable from the remaining options and the root freeform type. That gives
+the export a pass with those options in `skip` would give.
+
+The driver then compares the pruned schemas. A root option whose entry
+differs between evaluators, or which only some of them export, is skipped for
+every evaluator as well, with the groups of evaluators that agree in
+`differs`. The entry holds the type id, and the id hashes the whole type
+below it, so any difference in the type shows in the entry. All schemas are
+pruned again with the larger set. A root freeform type that differs cannot be
+skipped, and it is a target error. The first evaluator's pruned schema is the
+result. Skipping is by whole root option,
+and paths inside a type, such as
+`specialisation.<name>.configuration.services.autorandr`, go with option
+selection in #26.
+
+An option skipped after an abort is an `eval-error` entry on the coverage
+list, whose note carries the error lines. An option skipped because its export
+differs is an `export-mismatch` entry, whose note carries each group and its
+type id. `fuzz --strict` refuses both. `docs/generation.md`
+describes the entry.
+
+On the pinned NixOS module list with `nixpkgs.hostPlatform = "x86_64-linux"`,
+both evaluators skip exactly those four options in five passes and give
+identical pruned schemas of 17,212 options and 3,773 types, so no option is
+skipped for a mismatch. A single pass
+with the four options in `skip` took 48 seconds on each evaluator at a peak
+RSS of 606 MB on CppNix and 628 MB on Lix. The driver run took 131 seconds
+with both evaluators in parallel beside another test suite, at a peak RSS of
+1.7 GB per evaluator. Each of the walks that aborts inside an embedded NixOS
+module list costs about 13 seconds before it fails.
 
 A recursive `attrTag` with no submodule on the cycle fails with infinite
 recursion in `lib` itself on plain evaluation, so no working target contains
