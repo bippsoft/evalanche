@@ -16,6 +16,52 @@ The `Build` workflow runs every flake check on `ubuntu-24.04`,
 `ubuntu-24.04-arm` and `macos-15`, and the test suite with both variables
 against a CppNix and a Lix host daemon on `ubuntu-24.04`.
 
+## Evaluators
+
+Core features are evaluator-agnostic. They follow the Nix language and the
+module system as documented, not the behaviour of one evaluator's
+implementation. Documented means the Nix reference manual. Where the
+manuals of the evaluators disagree or are silent, `differential` reports
+the difference instead of choosing a side. Two messages that the wording
+table pairs count as agreement, and a difference listed in the divergence
+list is counted as a known divergence and not signed.
+
+Knowledge about particular evaluators, such as their names, binaries,
+families, wording differences and known divergences, lives in
+`src/evalanche/evaluators.py` and the tables it owns. The wording table in
+`src/evalanche/wording.py` and the divergence list in
+`src/evalanche/divergences.nix` are still separate files, and #65 moves
+them, or at least their family keys, under `evaluators.py`.
+
+CppNix still acts as the reference in these places. Each is a current gap
+tracked in #65, not intended behaviour.
+
+- **`valid-input` and `merge`** search on CppNix alone and evaluate the
+  other evaluators only on the shrunk failures. #65 decides that they
+  search on every evaluator in the list.
+- **Schema export** runs under every evaluator and takes the schema of the
+  first evaluator in the list as its reference (#85), which is CppNix in
+  the order of `EVALUATORS`. Target loading uses the same evaluator.
+- **Hints** are read and resolved under CppNix.
+- **Divergence list**: without the `divergences.json` that the package
+  build writes, `src/evalanche/divergences.py` evaluates `divergences.nix`
+  with CppNix. The probes themselves run under both pinned evaluators in
+  the `divergences` flake check.
+- **`merge` derived paths**: the walk of input derivations reads both sides
+  from the CppNix store (#63).
+
+Evaluators are therefore not named outside `src/evalanche/evaluators.py`.
+Code works over the evaluator list, `cli.evaluators(args)` or `EVALUATORS`,
+and does not refer to a particular evaluator by its name, its constant or
+its environment variable.
+
+`tests/test_evaluator_names.py` counts such references in the Python and
+Nix files under `src/evalanche`, in each function, against a baseline that
+records the references #65 has yet to remove. A count above its baseline
+fails and lists the references of that function. A count below it also
+fails, until the baseline is lowered to match. `wording.py` and
+`divergences.nix` are exempt until #65 moves their family keys.
+
 ## Commits
 
 A commit subject starts with a verb in Title Case and ends in a period.

@@ -221,6 +221,30 @@
                 touch $out
               '';
 
+          # Count the references to evaluators by name outside
+          # `evaluators.py` against the baseline of the test (#101).
+          evaluator-names =
+            pkgs.runCommand "evalanche-evaluator-names"
+              {
+                nativeBuildInputs = [
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions [
+                    ./src/evalanche
+                    ./tests/test_evaluator_names.py
+                  ];
+                };
+              }
+              ''
+                python3 -m pytest -p no:cacheprovider --rootdir $src $src/tests/test_evaluator_names.py
+                touch $out
+              '';
+
           version = pkgs.runCommand "evalanche-version" { } ''
             ${lib.getExe evalanche} --version > $out
             grep -Fx 'evalanche ${project.version}' $out

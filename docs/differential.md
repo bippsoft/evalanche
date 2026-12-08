@@ -14,6 +14,20 @@ keeps the names `cppnix` and `lix`. The core takes any number of
 evaluators, each with a name and a family, and names none of them, so the
 signature shape stays the same when more evaluators are supported.
 
+## Evaluators
+
+The property follows the Nix language and the module system as documented
+in the Nix reference manual, and takes no evaluator as correct. Where the
+manuals of the evaluators disagree or are silent, it reports the
+difference instead of choosing a side. A case where the evaluators
+disagree is signed with the outcome of each of them, unless the wording
+table pairs the messages or a known divergence matches. Names, binaries
+and families of the evaluators live in `src/evalanche/evaluators.py`, and
+the core and the loop work over the evaluator list. The wording table and
+the divergence list pair their sides by family, and #65 moves those keys
+under `evaluators.py`. `CONTRIBUTING.md` lists the places where CppNix
+still acts as the reference.
+
 ## The case
 
 A differential case is one draw of generated modules from the
