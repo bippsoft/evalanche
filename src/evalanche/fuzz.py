@@ -468,7 +468,9 @@ class Fuzzer:
         return self.signer.sign(evaluated.outcome, evaluated.result, candidate.config), None
 
     def evaluation(self, evaluator: Evaluator, candidate: Candidate, timeout: float):
-        expression = targets.evaluation_expression(self.loaded.locked, (candidate.path,))
+        expression = targets.evaluation_expression(
+            self.loaded.locked, (candidate.path,), self.loaded.removed
+        )
         return harness.Evaluation(
             evaluator,
             harness.Expression(expression),

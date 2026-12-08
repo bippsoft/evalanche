@@ -16,6 +16,12 @@ differs between evaluators, which includes its type id, is skipped for every
 evaluator as well. The first evaluator is the reference, and its pruned
 schema is the export. `Export.schemas` keeps the pruned schema of every
 evaluator.
+
+`schema.nix` names the option path of each type node it reads in an
+`evalanche-path` error context. After an abort the longest such path in the
+error trace is the innermost option the walk was in, which the skip records
+so that the user can exclude it with `--exclude`. A timeout or a heap
+exhaustion leaves no error trace, and the path is then unknown.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from evalanche import harness, targets
+from evalanche import coverage, harness, targets
 from evalanche.evaluators import Evaluator
 
 DEFAULT_IDLE_TIMEOUT = 60.0
@@ -34,6 +40,9 @@ DEFAULT_HEAP = "4G"
 OUTPUT_LIMIT = 2**30
 # The prefix of the trace lines `schema.nix` writes.
 RECORD_PREFIX = "evalanche-schema "
+# The prefix of the error contexts `schema.nix` adds, each followed by an
+# option path as a JSON list.
+PATH_PREFIX = "evalanche-path "
 
 
 @dataclass(frozen=True)
@@ -50,12 +59,14 @@ class Limits:
 
 @dataclass(frozen=True)
 class Skip:
-    """A root option one evaluator skipped, with its error line."""
+    """A root option one evaluator skipped, with its error line and the
+    innermost option path the walk was in, or None when it is unknown."""
 
     path: tuple[str, ...]
     has_default: bool
     evaluator: str
     error: str
+    inner: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -98,6 +109,26 @@ def error_line(result: harness.RawResult) -> str:
     return first.removeprefix("error: ").strip()
 
 
+def innermost(result: harness.RawResult) -> tuple[str, ...] | None:
+    """The longest `evalanche-path` of an aborted pass, or None. Each
+    context below another extends its path, so the longest is the
+    innermost whatever order the evaluator lists its frames in."""
+    decoder = json.JSONDecoder()
+    found: tuple[str, ...] | None = None
+    for frame in result.trace:
+        text = harness.strip_ansi(frame.raw_msg)
+        at = text.find(PATH_PREFIX)
+        if at < 0:
+            continue
+        try:
+            path, _ = decoder.raw_decode(text, at + len(PATH_PREFIX))
+        except ValueError:
+            continue
+        if isinstance(path, list) and (found is None or len(path) > len(found)):
+            found = tuple(str(name) for name in path)
+    return found
+
+
 def merge_types(table: dict, new: dict, name: str) -> None:
     for key, node in new.items():
         if key in table and table[key] != node:
@@ -114,6 +145,7 @@ def export_one(
     depth: int,
     options: tuple[tuple[str, str], ...],
     limits: Limits,
+    select: targets.Selection | None = None,
 ) -> EvaluatorExport:
     """Run passes under one evaluator until one finishes."""
     name = loaded.target.name
@@ -135,7 +167,9 @@ def export_one(
         result = harness.evaluate(
             harness.Evaluation(
                 evaluator,
-                harness.Expression(targets.schema_expression(loaded.locked, depth, after)),
+                harness.Expression(
+                    targets.schema_expression(loaded.locked, depth, after, select)
+                ),
                 limits=limits.harness_limits(),
                 store=loaded.store_option(),
                 options=options,
@@ -169,7 +203,9 @@ def export_one(
                 + targets.failure_message(result).replace("\nat ", "\n  at ")
             )
         path = tuple(last["start"])
-        skips.append(Skip(path, last["hasDefault"], evaluator.name, error_line(result)))
+        skips.append(
+            Skip(path, last["hasDefault"], evaluator.name, error_line(result), innermost(result))
+        )
         after = path
 
 
@@ -216,10 +252,13 @@ def union(runs: list[EvaluatorExport]) -> list[dict]:
                     "path": list(skip.path),
                     "hasDefault": skip.has_default,
                     "errors": {},
+                    "innermost": {},
                     "differs": [],
                 },
             )
             item["errors"][skip.evaluator] = skip.error
+            if skip.inner is not None:
+                item["innermost"][skip.evaluator] = list(skip.inner)
     return [by_path[p] for p in sorted(by_path)]
 
 
@@ -259,6 +298,7 @@ def mismatches(schemas: dict[str, dict], name: str) -> list[dict]:
                     "path": list(path),
                     "hasDefault": found[0]["hasDefault"],
                     "errors": {},
+                    "innermost": {},
                     "differs": list(groups.values()),
                 }
             )
@@ -271,11 +311,15 @@ def export(
     depth: int,
     options: tuple[tuple[str, str], ...] = (),
     limits: Limits = Limits(),
+    select: targets.Selection | None = None,
 ) -> Export:
-    """Export the schema of `loaded` under every evaluator in parallel."""
+    """Export the schema of `loaded` under every evaluator in parallel.
+    `select` replaces the target's selection for a partial export, which
+    skips the check that every exclusion took an option."""
     with ThreadPoolExecutor(max_workers=len(evaluators)) as pool:
         futures = [
-            pool.submit(export_one, e, loaded, depth, options, limits) for e in evaluators
+            pool.submit(export_one, e, loaded, depth, options, limits, select)
+            for e in evaluators
         ]
         runs = [f.result() for f in futures]
     skipped = union(runs)
@@ -284,4 +328,25 @@ def export(
     if differing:
         skipped = sorted(skipped + differing, key=lambda item: item["path"])
         schemas = {run.evaluator: prune(run.schema, skipped) for run in runs}
-    return Export(schemas, runs)
+    result = Export(schemas, runs)
+    if select is None:
+        check_exclusions(loaded, result.schema)
+    return result
+
+
+def check_exclusions(loaded: targets.LoadedTarget, schema: dict) -> None:
+    """Fail when an exclusion took no option. An exclusion below a skipped
+    root option is let through, since the skip drops the record of its
+    match."""
+    if not loaded.exclude:
+        return
+    matched = set(coverage.excluded_paths(schema))
+    skipped = [tuple(item["path"]) for item in schema.get("skipped") or ()]
+    for path in loaded.exclude:
+        if path in matched or any(path[: len(s)] == s for s in skipped):
+            continue
+        what = "`--exclude`" if loaded.exclude_source == "flag" else "attribute `exclude`"
+        raise targets.TargetError(
+            f"target `{loaded.name}`: {what} names `{coverage.show_path(path)}`, "
+            "which matches no option in the export"
+        )

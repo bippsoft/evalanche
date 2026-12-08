@@ -71,7 +71,8 @@ def identity(target: targets.Target) -> dict:
     `--derived` and `--no-derived` add `derived`, empty for `--no-derived`,
     since derived paths decide whether an error inside them is reached
     (#63). The `derived` attribute and the default stay out, as `options`
-    does."""
+    does. `--exclude` adds `exclude`, since excluded paths are neither
+    generated nor forced (#26), and the `exclude` attribute stays out."""
     if isinstance(target, targets.FlakeTarget):
         if target.path is not None:
             out = {"source": "flake", "ref": target.ref, "attrPath": list(target.path)}
@@ -87,6 +88,8 @@ def identity(target: targets.Target) -> dict:
         out["select"] = [list(prefix) for prefix in target.select]
     if target.derived is not None:
         out["derived"] = [list(path) for path in target.derived]
+    if target.exclude is not None:
+        out["exclude"] = [list(path) for path in target.exclude]
     return out
 
 
@@ -102,6 +105,8 @@ def from_identity(data: dict) -> targets.Target:
     select = None if select is None else tuple(tuple(prefix) for prefix in select)
     derived = data.get("derived")
     derived = None if derived is None else tuple(tuple(path) for path in derived)
+    exclude = data.get("exclude")
+    exclude = None if exclude is None else tuple(tuple(path) for path in exclude)
     if source == "flake":
         if "attrPath" in data:
             path = tuple(data["attrPath"])
@@ -110,12 +115,12 @@ def from_identity(data: dict) -> targets.Target:
             fragment = (
                 targets.nix_string(path[0]) if len(path) == 1 else targets.show_attr_path(path)
             )
-            return targets.from_flake(f"{data['ref']}#{fragment}", select, derived)
-        return targets.from_flake(f"{data['ref']}#{data['name']}", select, derived)
+            return targets.from_flake(f"{data['ref']}#{fragment}", select, derived, exclude)
+        return targets.from_flake(f"{data['ref']}#{data['name']}", select, derived, exclude)
     if source == "target-file":
-        return targets.from_file(data["file"], data["name"], select, derived)
+        return targets.from_file(data["file"], data["name"], select, derived, exclude)
     if source == "path-shorthand":
-        return targets.from_paths(list(data["paths"]), select, derived)
+        return targets.from_paths(list(data["paths"]), select, derived, exclude)
     raise CorpusError(f"unknown target source `{source}`")
 
 

@@ -56,9 +56,9 @@ sets the run budget of the target.
 
 A target of kind `"configuration"` fuzzes part of an existing `evalModules`
 result, such as a NixOS configuration:
-`{ kind = "configuration"; configuration; options; derived ? [ ... ]; hints ? { }; budget ? null; libRoot ? null; }`.
+`{ kind = "configuration"; configuration; options; exclude ? [ ]; derived ? [ ... ]; hints ? { }; budget ? null; libRoot ? null; }`.
 `options` is the option selection, a list of option-path prefixes such as
-`[ [ "services" "nginx" ] ]`. `derived` lists attribute paths of `config`
+`[ [ "services" "nginx" ] ]`, and `exclude` lists option paths to leave out. `derived` lists attribute paths of `config`
 that every evaluation forces and that `merge` and `differential` compare,
 by default `system.build.toplevel` when the configuration has it.
 [docs/configuration.md](docs/configuration.md) describes the kind.
@@ -76,7 +76,10 @@ evalanche fuzz a.nix b.nix            # module paths, with the pinned lib
 `--select PATH` limits generation and evaluation to the options under
 `PATH`, written as `lib.showOption` prints it, and replaces the `options` of
 a configuration target. It repeats, and a configuration at an attribute path
-needs it. `--derived PATH` replaces the derived paths in the same form, and
+needs it. `--exclude PATH` leaves the options under `PATH` out, may cross
+into a type with `<name>` and `*` steps, and replaces `exclude`. Options
+removed with `mkRemovedOptionModule` are always left out, and
+`--show-removed` lists them. `--derived PATH` replaces the derived paths in the same form, and
 `--no-derived` turns them off.
 
 `evalanche list` prints the target names of the flake in the current

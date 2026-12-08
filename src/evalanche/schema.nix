@@ -27,6 +27,12 @@
   # abort.
   skip ? [ ],
   after ? null,
+  # Option paths left out of the export, each a list of strings from the
+  # option root in placeholder form, such as
+  # `[ "specialisation" "<name>" "configuration" "services" "autorandr" ]`.
+  # A path may cross into a type through `<name>` and `*` steps, which
+  # match as path hints do (docs/hints.md).
+  exclude ? [ ],
 }:
 let
   inherit (target) lib;
@@ -187,7 +193,119 @@ let
         [ ]
     ) (attrNames set);
 
-  subOptionsOf = t: if hasOptions t then collectOptions [ ] (t.getSubOptions [ ]) else [ ];
+  isPrefix = p: q: builtins.length p <= builtins.length q && lib.take (builtins.length p) q == p;
+
+  # An option declared by `mkRemovedOptionModule`, which every definition
+  # fails by design: invisible, with `apply`, of type `unspecified`, and
+  # without a description or a default. Renamed options keep a description
+  # and stay.
+  isRemoved =
+    o:
+    (o.visible or true) == false
+    && o ? apply
+    && !(o ? description)
+    && !(o ? default)
+    && o.type.name == "unspecified";
+
+  # Options with removed ones and excluded ones split off. `ex` holds the
+  # exclusions relative to the options. An option goes when an exclusion is
+  # a prefix of its path, and otherwise keeps the rest of each exclusion its
+  # path is a prefix of in `ex`. `removed` holds the paths of removed
+  # options and `excluded` the exclusions that took at least one option.
+  pruneOptions =
+    ex: opts:
+    let
+      hits = o: filter (e: isPrefix e o.path) ex;
+      kept = filter (o: hits o == [ ] && !isRemoved o.option) opts;
+    in
+    {
+      kept = map (
+        o:
+        o
+        // {
+          ex = map (lib.drop (builtins.length o.path)) (
+            filter (e: builtins.length e > builtins.length o.path && isPrefix o.path e) ex
+          );
+        }
+      ) kept;
+      removed = map (o: o.path) (filter (o: hits o == [ ] && isRemoved o.option) opts);
+      excluded = filter (e: lib.any (o: isPrefix e o.path) opts) ex;
+    };
+
+  subOptionsOf =
+    ex: t:
+    if hasOptions t then
+      pruneOptions ex (collectOptions [ ] (t.getSubOptions [ ]))
+    else
+      {
+        kept = [ ];
+        removed = [ ];
+        excluded = [ ];
+      };
+
+  # The path steps a nested edge adds, as path hints read them: `<name>` or
+  # the type's own placeholder below an attrset, `*` below a list, `*` then
+  # `<name>` below `attrListOf`, and none through `either`, `coercedTo`,
+  # `nullOr`, `unique`, `functionTo` and a freeform type. Any other edge is
+  # null, and no exclusion passes it.
+  edgeSteps =
+    t: edge:
+    let
+      name = head (lib.splitString " " t.name);
+      functor = t.functor.name;
+      payload = t.functor.payload or null;
+      placeholder = if isAttrs payload then payload.placeholder or null else null;
+    in
+    if edge == "freeformType" then
+      [ ]
+    else if lib.elem name [ "attrsOf" "lazyAttrsOf" ] && functor == "attrsWith" then
+      [ "<${if placeholder == null then "name" else placeholder}>" ]
+    else if functor == "listOf" then
+      [ "*" ]
+    else if name == "attrListOf" && functor == "attrListOf" then
+      [
+        "*"
+        "<name>"
+      ]
+    else if
+      lib.elem name [
+        "either"
+        "coercedTo"
+        "nullOr"
+        "unique"
+        "functionTo"
+      ]
+      && functor == name
+    then
+      [ ]
+    else
+      null;
+
+  # The exclusions that continue through a nested edge.
+  nestedEx =
+    ex: t: edge:
+    let
+      steps = edgeSteps t edge;
+      n = builtins.length steps;
+    in
+    if ex == [ ] || steps == null then
+      [ ]
+    else
+      map (lib.drop n) (filter (e: builtins.length e > n && lib.take n e == steps) ex);
+
+  # The trail is the option path of a node in placeholder form. Reading a
+  # node's metadata can abort, and the trail of the innermost node then
+  # shows in the error trace as an `evalanche-path` line, which the driver
+  # in `export.py` reports.
+  nestedTrail = t: edge: trail: trail ++ (if edgeSteps t edge == null then [ "?" ] else edgeSteps t edge);
+  withTrail = trail: builtins.addErrorContext "evalanche-path ${toJSON trail}";
+
+  # The `removed` and `excluded` fields of a node, set only when not empty,
+  # so that the ids of other nodes do not change.
+  pruneFields =
+    sub:
+    lib.optionalAttrs (sub.removed != [ ]) { inherit (sub) removed; }
+    // lib.optionalAttrs (sub.excluded != [ ]) { inherit (sub) excluded; };
 
   # A type can contain itself through `nestedTypes` alone. Its `description`
   # then recurses forever unless some node on the cycle sets one, and an
@@ -262,38 +380,56 @@ let
   # covers the node's fields, nested types and sub-options down to
   # `fingerprintDepth` levels.
   repeatKey =
-    depth: t:
-    hashString "sha256" (
-      toJSON (
-        shallow t
-        // {
-          nested = if depth == 0 then { } else mapAttrs (_: repeatKey (depth - 1)) (nestedOf t);
-          options = map (
-            o: if depth == 0 then o.path else optionEntry o (repeatKey (depth - 1) o.option.type)
-          ) (subOptionsOf t);
-        }
+    ex: trail: depth: t:
+    let
+      sub = subOptionsOf ex t;
+    in
+    withTrail trail (
+      hashString "sha256" (
+        toJSON (
+          shallow t
+          // pruneFields sub
+          // {
+            nested =
+              if depth == 0 then
+                { }
+              else
+                mapAttrs (n: repeatKey (nestedEx ex t n) (nestedTrail t n trail) (depth - 1)) (nestedOf t);
+            options = map (
+              o:
+              if depth == 0 then
+                o.path
+              else
+                optionEntry o (repeatKey o.ex (trail ++ o.path) (depth - 1) o.option.type)
+            ) sub.kept;
+          }
+        )
       )
     );
 
   # The node unrolled until a repeat key, with each repeat written as the
   # number of levels up to the node it repeats.
   unroll =
-    stack: t:
+    ex: trail: stack: t:
     let
-      key = repeatKey fingerprintDepth t;
+      key = repeatKey ex trail fingerprintDepth t;
       up = lib.lists.findFirstIndex (k: k == key) null (lib.reverseList stack);
       inner = stack ++ [ key ];
+      sub = subOptionsOf ex t;
     in
     if up != null then
       { repeats = up + 1; }
     else
       shallow t
+      // pruneFields sub
       // {
-        nested = mapAttrs (_: unroll inner) (nestedOf t);
-        options = map (o: optionEntry o (unroll inner o.option.type)) (subOptionsOf t);
+        nested = mapAttrs (n: unroll (nestedEx ex t n) (nestedTrail t n trail) inner) (nestedOf t);
+        options = map (o: optionEntry o (unroll o.ex (trail ++ o.path) inner o.option.type)) sub.kept;
       };
 
-  fingerprint = t: "${idPrefix t}-${substring 0 12 (hashString "sha256" (toJSON (unroll [ ] t)))}";
+  fingerprint =
+    ex: trail: t:
+    withTrail trail "${idPrefix t}-${substring 0 12 (hashString "sha256" (toJSON (unroll ex trail [ ] t)))}";
 
   mergeTables = foldl' (
     acc: t:
@@ -316,9 +452,9 @@ let
   };
 
   walkOptions =
-    ancestors: opts:
+    ancestors: trail: opts:
     let
-      walked = map (o: o // { result = walk ancestors o.option.type; }) opts;
+      walked = map (o: o // { result = walk ancestors o.ex (trail ++ o.path) o.option.type; }) opts;
     in
     {
       entries = map (o: optionEntry o o.result.id) walked;
@@ -326,14 +462,16 @@ let
     };
 
   walk =
-    ancestors: t:
+    ancestors: ex: trail: t:
     let
-      id = fingerprint t;
+      id = fingerprint ex trail t;
       inner = ancestors ++ [ id ];
-      nested = mapAttrs (_: walk inner) (nestedOf t);
-      options = walkOptions inner (subOptionsOf t);
+      nested = mapAttrs (n: walk inner (nestedEx ex t n) (nestedTrail t n trail)) (nestedOf t);
+      sub = subOptionsOf ex t;
+      options = walkOptions inner trail sub.kept;
       node =
         shallow t
+        // pruneFields sub
         // {
           nested = mapAttrs (_: r: r.id) nested;
         }
@@ -347,8 +485,14 @@ let
     else
       {
         inherit id;
-        table = mergeTables (
-          [ { ${id} = node; } ] ++ map (r: r.table) (attrValues nested) ++ [ options.table ]
+        # The node is forced in the context of its trail, so that an abort
+        # in its own metadata names it.
+        table = withTrail trail (
+          builtins.deepSeq node (
+            mergeTables (
+              [ { ${id} = node; } ] ++ map (r: r.table) (attrValues nested) ++ [ options.table ]
+            )
+          )
         );
       };
 
@@ -371,8 +515,10 @@ let
     else
       lib.foldl' lib.recursiveUpdate { } (map (selectPrefix ev.options) select);
 
-  # Root options in path order, from the one after `after`, without `skip`.
-  allRoots = collectOptions [ ] selected;
+  # Root options in path order, without excluded and removed ones, from the
+  # one after `after`, without `skip`.
+  pruned = pruneOptions exclude (collectOptions [ ] selected);
+  allRoots = pruned.kept;
   resumed =
     if after == null then
       allRoots
@@ -384,7 +530,7 @@ let
         throw "root option `${lib.showOption after}' to resume after is not in the export"
       else
         lib.drop (i + 1) allRoots;
-  roots = map (o: o // { result = walk [ ] o.option.type; }) (
+  roots = map (o: o // { result = walk [ ] o.ex o.path o.option.type; }) (
     filter (o: !(lib.elem o.path skip)) resumed
   );
 
@@ -424,14 +570,18 @@ let
     if rootFreeform == null then
       null
     else
-      builtins.trace (record { freeform = true; }) (walk [ ] rootFreeform);
+      builtins.trace (record { freeform = true; }) (walk [ ] [ ] [ ] rootFreeform);
 in
 assert checkTarget;
 builtins.seq rootTable {
-  schemaVersion = 3;
+  schemaVersion = 4;
   # The root options the export skipped. The driver fills it in, since only
   # it sees the abort that made it skip one.
   skipped = [ ];
+  # Root options declared by `mkRemovedOptionModule`, and the exclusions
+  # that took at least one root option. Type nodes carry the same fields
+  # for their own options.
+  inherit (pruned) removed excluded;
   inherit fingerprintDepth;
   options = map (o: optionEntry o o.result.id) roots;
   freeformType = if freeform == null then null else freeform.id;

@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 import reproduce
-from evalanche import corpus, derived, targets
-from evalanche.evaluators import CPPNIX, LIX
+from evalanche import corpus, coverage, derived, targets
+from evalanche.evaluators import CPPNIX, EVALUATORS, LIX
 from evalanche.signature import DIFFERENTIAL, SCHEME, Signature
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -108,11 +108,11 @@ def test_list_reads_lib_through_the_probe_module(tmp_path):
         (
             '{ t = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; lib = lib; }; }',
             "unknown attribute `lib`, expected one of `kind`, `configuration`, `options`, "
-            "`hints`, `budget`, `libRoot`, `derived`. A configuration already fixes its `lib`",
+            "`exclude`, `hints`, `budget`, `libRoot`, `derived`. A configuration already fixes its `lib`",
         ),
         (
-            '{ t = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; exclude = [ ]; }; }',
-            "unknown attribute `exclude`",
+            '{ t = { kind = "configuration"; configuration = base; options = [ [ "service" ] ]; exclude = [ "service" ]; }; }',
+            "attribute `exclude` must hold option paths written as non-empty lists of strings",
         ),
         (
             '{ t = { kind = "configuration"; configuration = base; options = [ ]; }; }',
@@ -682,3 +682,216 @@ def test_derived_components_keep_older_digests():
     assert all(name != "option" for name, _ in mismatch.components())
     assert Signature.from_stored(mismatch.stored()) == mismatch
     assert SCHEME == 3
+
+
+# Exclusions and removed options (#26).
+
+
+EXCLUSIONS = CONFIGURATION / "exclusions.nix"
+# The exclusions under which the fixture exports without a skip and its
+# baseline forces nothing that throws.
+CLEAN = ("--exclude", "drop", "--exclude", "items.<name>.inner", "--exclude", "nest.<name>.bad")
+REMOVED = [["items", "<name>", "legacy"], ["old"]]
+
+
+def exclusions_schema(tmp_path: Path, *args: str) -> tuple[dict, subprocess.CompletedProcess]:
+    result = evalanche("schema", str(EXCLUSIONS), *args, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout), result
+
+
+def test_exclusions_prune_the_export_at_the_root_and_inside_types(tmp_path):
+    schema, _ = exclusions_schema(tmp_path, *CLEAN, "--exclude", "list.*.x")
+    assert schema["schemaVersion"] == 4
+    assert schema["skipped"] == []
+    assert schema["excluded"] == [["drop"]]
+    assert [o["path"] for o in schema["options"]] == [
+        ["assertions"], ["items"], ["keep", "flag"], ["keep", "value"], ["list"], ["nest"], ["warnings"],
+    ]
+    pruned = sorted(n["excluded"] for n in schema["types"].values() if "excluded" in n)
+    assert pruned == [[["bad"]], [["inner"]], [["x"]]]
+    assert coverage.excluded_paths(schema) == [
+        ("drop",), ("items", "<name>", "inner"), ("list", "*", "x"), ("nest", "<name>", "bad"),
+    ]
+
+
+def test_removed_options_are_left_out_of_the_export(tmp_path):
+    schema, _ = exclusions_schema(tmp_path, "--exclude", "nest.<name>.bad")
+    assert schema["removed"] == [["old"]]
+    assert [list(p) for p in coverage.removed_paths(schema)] == REMOVED
+    assert all(o["path"] != ["old"] for o in schema["options"])
+
+
+def test_an_abort_inside_a_type_names_the_innermost_path(tmp_path):
+    schema, result = exclusions_schema(tmp_path)
+    [item] = schema["skipped"]
+    assert item["path"] == ["nest"]
+    assert item["innermost"] == {e.name: ["nest", "<name>", "bad"] for e in EVALUATORS}
+    assert "missing at nest.<name>.bad" in result.stderr
+
+
+def test_an_exclusion_that_matches_nothing_is_a_target_error(tmp_path):
+    result = evalanche(
+        "schema", str(EXCLUSIONS), "--exclude", "nest.<name>.bad", "--exclude", "items.<key>.ok",
+        cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert "`--exclude` names `items.<key>.ok`, which matches no option in the export" in result.stderr
+
+
+def test_exclusions_and_removed_options_limit_forcing(tmp_path):
+    # `drop.value` throws when it is forced.
+    plain = evalanche(
+        "fuzz", str(EXCLUSIONS), "--exclude", "nest.<name>.bad", "--max-examples", "1", cwd=tmp_path
+    )
+    assert plain.returncode == 2
+    assert "exclusions: drop.value was forced" in plain.stderr
+    # `items.first.inner` throws when it is forced, and so do `old` and
+    # `items.first.legacy`, which the export found removed.
+    report, result = fuzz_json(
+        tmp_path, str(EXCLUSIONS), *CLEAN, "--seed", "1", "--max-examples", "100"
+    )
+    assert "baseline evaluation passed" in result.stderr
+    assert report["removed"] == REMOVED
+    assert report["target"]["exclude"] == [["drop"], ["items", "<name>", "inner"], ["nest", "<name>", "bad"]]
+    assert report["target"]["excludeSource"] == "flag"
+    messages = [f["signature"]["message"] for f in report["failures"]]
+    assert messages == ["exclusions: planted flag"]
+    text = report["failures"][0]["reproducer"]["text"]
+    assert "forcing.exclude" in text
+    for evaluator in EVALUATORS:
+        run = reproduce.run(text, tmp_path / f"repro-{evaluator.name}.nix", evaluator)
+        assert run.returncode == 1
+        assert "exclusions: planted flag" in run.stderr
+
+
+def test_show_removed_lists_every_removed_path(tmp_path):
+    args = ("fuzz", "--no-corpus", str(EXCLUSIONS), *CLEAN, "--seed", "1", "--max-examples", "5")
+    plain = evalanche(*args, cwd=tmp_path)
+    assert "removed     2 options declared by mkRemovedOptionModule left out" in plain.stdout
+    assert "removed, 2 options" not in plain.stdout
+    shown = evalanche(*args, "--show-removed", cwd=tmp_path)
+    assert "removed, 2 options\n  items.<name>.legacy\n  old\n" in shown.stdout
+
+
+EXCLUDE_TARGET = """{
+  t = {
+    kind = "configuration";
+    configuration = lib.evalModules { modules = [ (dir + "/exclusions.nix") ]; };
+    options = [ [ "keep" ] [ "drop" ] ];
+    exclude = [ [ "drop" ] ];
+  };
+}"""
+
+
+def test_exclude_flag_replaces_the_exclude_attribute(tmp_path):
+    target_file(tmp_path, EXCLUDE_TARGET)
+    field = evalanche("schema", "-f", "targets.nix", "t", cwd=tmp_path)
+    assert field.returncode == 0, field.stderr
+    assert [o["path"] for o in json.loads(field.stdout)["options"]] == [["keep", "flag"], ["keep", "value"]]
+    flag = evalanche("schema", "-f", "targets.nix", "t", "--exclude", "keep", cwd=tmp_path)
+    assert flag.returncode == 0, flag.stderr
+    assert [o["path"] for o in json.loads(flag.stdout)["options"]] == [["drop", "value"]]
+
+
+def test_identity_holds_exclude_from_a_flag(tmp_path):
+    path = target_file(tmp_path, EXCLUDE_TARGET)
+    plain = targets.from_file(str(path), "t")
+    flagged = targets.from_file(str(path), "t", exclude=(("items", "<name>", "inner"),))
+    assert "exclude" not in corpus.identity(plain)
+    assert corpus.identity(flagged)["exclude"] == [["items", "<name>", "inner"]]
+    assert corpus.target_key(plain) != corpus.target_key(flagged)
+    for target in (plain, flagged):
+        data = corpus.identity(target)
+        assert corpus.identity(corpus.from_identity(data)) == data
+
+
+def test_replay_exclude_needs_a_target(tmp_path):
+    result = evalanche("replay", "--corpus", str(tmp_path), "--exclude", "a", cwd=tmp_path)
+    assert result.returncode == 2
+    assert "`--exclude` picks the stored exclusions of `--target`" in result.stderr
+
+
+def test_parse_exclude_keeps_placeholder_steps():
+    assert targets.parse_exclude(["a.<name>.b", "c.*.d", "a.<name>.b"]) == (
+        ("a", "<name>", "b"),
+        ("c", "*", "d"),
+    )
+    assert targets.parse_exclude([]) is None
+
+
+def hints_file(tmp_path: Path, body: str) -> str:
+    path = tmp_path / "hints.nix"
+    path.write_text(body)
+    return str(path)
+
+
+def test_hints_outside_the_selection_are_listed(tmp_path):
+    hints = hints_file(
+        tmp_path, '{ options."items.<name>.ok".value = true; types.bool.value = true; }\n'
+    )
+    report, _ = fuzz_json(
+        tmp_path, str(EXCLUSIONS), "--select", "keep.value", "--hints", hints,
+        "--seed", "1", "--max-examples", "5",
+    )
+    outside = report["hints"]["outsideSelection"]
+    assert [(o["kind"], o["key"]) for o in outside] == [("type", "bool"), ("path", "items.<name>.ok")]
+
+
+def test_a_hint_inside_an_excluded_part_is_outside(tmp_path):
+    hints = hints_file(tmp_path, '{ options."items.<name>.inner".value = "x"; }\n')
+    report, result = fuzz_json(
+        tmp_path, str(EXCLUSIONS), "--select", "items", "--exclude", "items.<name>.inner",
+        "--hints", hints, "--seed", "1", "--max-examples", "5",
+    )
+    outside = report["hints"]["outsideSelection"]
+    assert [(o["kind"], o["key"]) for o in outside] == [("path", "items.<name>.inner")]
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ('{ options."itemz.<name>.ok".value = true; }', "no option path matches it"),
+        ('{ options."keep.valeu".value = "x"; }', "no option path matches it"),
+        # The partial export of `items` has no `okk` below it.
+        ('{ options."items.<name>.okk".value = true; }', "no option path matches it"),
+        (
+            "{ options.old.value = 1; }",
+            "names an option removed with `mkRemovedOptionModule`, which says \"The option "
+            "`old' can no longer be used since it's been removed. Use `keep.value` instead.\"",
+        ),
+        (
+            '{ options."items.<name>.legacy".value = 1; }',
+            "which says \"The option `legacy' can no longer be used since it's been removed.\"",
+        ),
+    ],
+)
+def test_hints_that_exist_nowhere_stay_errors(tmp_path, body, message):
+    # Every key lies outside `--select keep`, so each is checked against a
+    # partial export of the root options it names.
+    hints = hints_file(tmp_path, body + "\n")
+    result = evalanche(
+        "fuzz", str(EXCLUSIONS), "--select", "keep", "--hints", hints, "--max-examples", "1",
+        cwd=tmp_path,
+    )
+    assert result.returncode == 2
+    assert message in result.stderr
+
+
+def test_force_exclude_follows_placeholder_steps(tmp_path):
+    force = Path(targets.__file__).resolve().parent / "force.nix"
+    expression = (
+        f"(import {targets.nix_path(force)}).exclude "
+        '[ [ "a" "<name>" "b" ] [ "l" "*" "x" ] [ "c" ] [ "n" "<n>" "z" ] ] '
+        "{ a = { p = { b = 1; k = 2; }; q = { b = 3; }; }; l = [ { x = 1; y = 2; } 5 ]; "
+        "c = 1; d = 2; n = null; }"
+    )
+    for evaluator in EVALUATORS:
+        result = subprocess.run(
+            [str(evaluator.bin_dir() / "nix-instantiate"), "--eval", "--strict", "--json", "-E", expression],
+            capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout) == {
+            "a": {"p": {"k": 2}, "q": {}}, "d": 2, "l": [{"y": 2}, 5], "n": None,
+        }

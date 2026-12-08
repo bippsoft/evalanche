@@ -261,6 +261,11 @@ an abort, as
 `docs/schema.md` describes. Its type was never read, so the line shows the
 error line of each evaluator that skipped it in place of the type name, as in
 `broken  eval-error  left at default  cppnix: attribute 'noSuchFunctor' missing, lix: attribute 'noSuchFunctor' missing`.
+When the abort lies below the root option, each error line ends with the
+innermost option path the walk was in, as in
+`attribute 'elemTypeFunctor' missing at services.autorandr.profiles.<name>.config.<name>.transform`
+after the evaluator name,
+which `--exclude` can leave out instead of the whole root option.
 The JSON report carries the same text as the entry's `note`. An
 `export-mismatch` entry shows each group of evaluators that agree and the type
 id they gave, as in

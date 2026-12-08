@@ -2,8 +2,8 @@
 
 Terms used in the evalanche issues and documentation. Each entry links to the
 issue comment where the term was settled. Configuration targets and root
-option selection were built in [#25][i25], and the rest of option selection
-arrives with [#26][i26].
+option selection were built in [#25][i25], and exclusions and removed options
+in [#26][i26].
 
 [c14]: https://github.com/bippsoft/evalanche/issues/14#issuecomment-7244564025
 [c15a]: https://github.com/bippsoft/evalanche/issues/15#issuecomment-7225554488
@@ -296,6 +296,14 @@ An outcome class that never forms a signature and never affects the exit code.
 The classes are `success`, `rejected`, `assertion-failed` and `coverage-gap`,
 settled in [#16][c16], and `expected-error`, added in [#19][c19].
 
+## Exclusion
+
+An option path left out of the export, of generation and of the forced
+value, from the `exclude` attribute of a configuration target or from
+`--exclude`. It may cross into a type with `<name>` and `*` steps, and the
+walk carries it by path, since type nodes are shared. An exclusion that takes
+no option is a target error. Built in [#26][i26].
+
 ## Export limits
 
 The limits of one schema export pass. A pass is killed when no trace line
@@ -407,6 +415,12 @@ derivation or a function in a hint is used as the exact Nix value. Settled in
 The merged hints of a target, its `--hints` files and its Python file. A later
 `--hints` file wins per key. Settled in [#19][c19].
 
+## Hint outside selection
+
+A hint skipped because it lies outside the option selection or inside an
+excluded part, listed in the report header and in `outsideSelection`.
+Settled in [#19][c19] and built in [#26][i26].
+
 ## Host daemon
 
 The Nix daemon installed on a runner, CppNix or Lix, that target loading and
@@ -430,6 +444,13 @@ systemd user manager or a host `store =` setting. Settled in [#53][c53].
 A generated definition under `mkIf false`, with any priority and a freshly
 drawn value. A position with a default may put every definition under
 `mkIf false`. Built in [#42][i42].
+
+## Innermost path
+
+The longest `evalanche-path` error context in the trace of an aborted
+export pass, which is the option path in placeholder form that the walk was
+in. The `eval-error` coverage entry of the skipped root option names it.
+Built in [#26][i26].
 
 ## Input update pull request
 
@@ -578,7 +599,7 @@ forced value to part of the option tree. Each prefix is a list of strings such
 as `[ "services" "nginx" ]`, and the `--select` and `--exclude` flags override
 the fields, since `--option` was already the user override. Settled in
 [#15][c15b]. Root prefixes, the `options` field and `--select` were built in
-[#25][i25], and `exclude` arrives with [#26][i26].
+[#25][i25], and `exclude` with paths inside types in [#26][i26].
 
 ## Order-independent position
 
@@ -718,6 +739,13 @@ entry in the coverage list. Settled in [#17][c17].
 The rate above which an option path or an assertion message gets a
 `high-rejection` coverage entry. It is 10 percent, counted after 20
 candidates, and `--rejection-threshold` overrides it. Settled in [#16][c16].
+
+## Removed option
+
+An option declared by `mkRemovedOptionModule`, recognised by `visible =
+false`, `apply`, type `unspecified`, no description and no default. The
+export, generation and forcing leave it out at every path, without a
+coverage entry, and `--show-removed` lists the paths. Built in [#26][i26].
 
 ## Replacing field
 

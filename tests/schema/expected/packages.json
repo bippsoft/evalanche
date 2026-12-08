@@ -1,4 +1,5 @@
 {
+  "excluded": [],
   "fingerprintDepth": 3,
   "freeformType": null,
   "options": [
@@ -23,7 +24,8 @@
       "visible": true
     }
   ],
-  "schemaVersion": 3,
+  "removed": [],
+  "schemaVersion": 4,
   "skipped": [],
   "types": {
     "package-766eabb05cfc": {

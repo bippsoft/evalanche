@@ -1593,7 +1593,9 @@ class MergeFuzzer(Fuzzer):
         return known
 
     def side_evaluation(self, evaluator, side: SideCandidate, timeout: float):
-        expression = success.expression(targets.evaluation_expression(self.loaded.locked, side.paths))
+        expression = success.expression(
+            targets.evaluation_expression(self.loaded.locked, side.paths, self.loaded.removed)
+        )
         return harness.Evaluation(
             evaluator,
             harness.Expression(expression),

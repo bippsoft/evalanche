@@ -116,6 +116,23 @@ let
       toString value
     else
       fail source "`python` must be a path, got a ${typeOf value}";
+
+  # The type that `steps` lead to from the root of `ev`, the evaluated
+  # target, as `check` describes.
+  typeAt =
+    lib: ev: steps:
+    let
+      step =
+        type: s:
+        if s ? option then
+          (lib.attrByPath s.option null (if builtins.isNull type then ev.options else type.getSubOptions [ ]))
+          .type
+        else if s ? nested then
+          type.nestedTypes.${s.nested}
+        else
+          ev._module.freeformType;
+    in
+    builtins.foldl' step null steps;
 in
 {
   inherit errorMarker;
@@ -148,17 +165,7 @@ in
   check =
     target: items:
     let
-      inherit (target) lib;
       ev = target.extend [ ];
-      step =
-        type: s:
-        if s ? option then
-          (lib.attrByPath s.option null (if builtins.isNull type then ev.options else type.getSubOptions [ ]))
-          .type
-        else if s ? nested then
-          type.nestedTypes.${s.nested}
-        else
-          ev._module.freeformType;
       ok =
         type: value:
         let
@@ -166,5 +173,17 @@ in
         in
         r.success && r.value;
     in
-    map (item: ok (builtins.foldl' step null item.steps) item.value) items;
+    map (item: ok (typeAt target.lib ev item.steps) item.value) items;
+
+  # The `apply` of a removed option, which throws the replacement text that
+  # `mkRemovedOptionModule` was given. `steps` lead to the type that declares
+  # the option, or are empty for a root option.
+  removedApply =
+    target: steps: option:
+    let
+      ev = target.extend [ ];
+      parent = typeAt target.lib ev steps;
+      options = if builtins.isNull parent then ev.options else parent.getSubOptions [ ];
+    in
+    (target.lib.attrByPath option null options).apply null;
 }

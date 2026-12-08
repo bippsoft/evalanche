@@ -43,8 +43,10 @@ of any source, since stored definitions evaluate differently under another
 selection. The `options` attribute of a configuration target is not part of
 the identity. `--derived` and `--no-derived` add `derived`, the list of
 derived paths, empty for `--no-derived` (#63). The `derived` attribute and
-its default are not part of the identity. The lib root is not part of the
-identity.
+its default are not part of the identity. `--exclude` adds `exclude`, the
+list of excluded paths, since excluded paths are neither generated nor
+forced (#26), and the `exclude` attribute is not part of the identity. The
+lib root is not part of the identity.
 
 `<digest>` is the full sha256 that the signature id is cut from. File names
 never change, except when replay moves an entry signed under an older
@@ -210,7 +212,8 @@ evalanche replay [ID ...]
 - `--target TARGET`, with `-f FILE` as in `fuzz`, limits the replay to one
   target. `--target` repeats for path shorthand with several modules.
   `--select` picks the target's entries recorded with that selection, and
-  without `--target` it is a usage error.
+  without `--target` it is a usage error. `--exclude` does the same for
+  exclusions.
 - `--option` replaces the stored option list. `--hints` replaces the stored
   `--hints` files, and `--no-hints` drops the target's own hints. Without
   them the stored values apply. A moved hints file is a target error unless

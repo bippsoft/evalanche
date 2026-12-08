@@ -45,6 +45,11 @@ nix-instantiate --eval --strict --json -E \
   stops at an option or at an attrset of options and does not reach into a
   type. `evalanche schema` passes the target's selection, from the `options`
   attribute of a configuration target or from `--select`.
+- **`exclude`**, default `[ ]`: option paths left out of the export, each a
+  list of strings from the option root. A path may cross into a type with
+  `<name>` and `*` steps, as described under
+  [Exclusions and removed options](#exclusions-and-removed-options).
+  `evalanche schema` passes the target's `exclude` attribute or `--exclude`.
 - **`skip`**, default `[ ]`: root option paths left out of the export.
 - **`after`**, default `null`: a root option path. The export walks only the
   root options after it in path order. The driver sets it to resume after a
@@ -58,18 +63,24 @@ files. The flake check `checks.<system>.schema` runs the same comparison.
 ## Shape
 
 The top level holds `schemaVersion`, `fingerprintDepth`, `options`,
-`freeformType`, `skipped` and `types`. `schemaVersion` is `3`. It rose from `1`
-to `2` when type nodes gained `probes`, and to `3` with `skipped`. `skipped`
-lists the root options the driver skipped in path order, each as
-`{ "path": [...], "hasDefault": <bool>, "errors": {...}, "differs": [...] }`.
+`freeformType`, `skipped`, `removed`, `excluded` and `types`.
+`schemaVersion` is `4`. It rose from `1` to `2` when type nodes gained
+`probes`, to `3` with `skipped`, and to `4` with `removed`, `excluded` and
+`innermost`. `skipped` lists the root options the driver skipped in path
+order, each as
+`{ "path": [...], "hasDefault": <bool>, "errors": {...}, "innermost": {...}, "differs": [...] }`.
 `errors` maps each evaluator that aborted on the option to its error line.
+`innermost` maps each evaluator that aborted to the innermost option path the
+walk was in, when the error trace names one.
 `differs` is empty for an abort. For an option whose export differs between
 evaluators it holds the groups of evaluators that gave the same entry, each as
 `{ "evaluators": [...], "type": "<id>" }`, with `type` set to `null` for an
 evaluator that did not export the option. The exporter run directly always
 gives `[]`. `options` is the list of root options sorted by
-path. `freeformType` is the id of the root freeform type or `null`. `types`
-maps each id to a type node.
+path. `freeformType` is the id of the root freeform type or `null`.
+`removed` lists the root options left out as removed, and `excluded` the
+exclusions that took at least one root option. `types` maps each id to a type
+node.
 
 An option entry has exactly these fields.
 
@@ -111,7 +122,9 @@ Nodes for `submodule`, `deferredModuleWith` and `attrTag` also carry
 `options`, a list of option entries read from `getSubOptions [ ]`. The internal
 `_module` options and the `_freeformOptions` key are dropped. For every other
 type `getSubOptions` only forwards to a nested type, so the options are found
-through `nested`.
+through `nested`. A node with `options` also carries `removed` and
+`excluded`, with paths relative to the node, when either is not empty. Every
+other node lacks both, so their ids are unchanged.
 
 ## Ids
 
@@ -182,7 +195,48 @@ there only when the generator or the report needs it and reading it is safe.
   the target's own definitions and therefore `config`. The baseline evaluation
   already covers that.
 - **`apply`**: a function. An `apply` that throws on a generated value is a
-  target bug that the fuzzer finds without a flag in the schema.
+  target bug that the fuzzer finds without a flag in the schema. The exporter
+  reads only whether an option has one, to find removed options.
+
+## Exclusions and removed options
+
+An exclusion is an option path that the export leaves out, from the
+`exclude` attribute of a configuration target or from `--exclude` (#26). Its
+steps follow path hints (docs/hints.md). A name selects an option or a set of
+options, `<name>` or the type's own placeholder steps into the element of an
+`attrsOf` or `lazyAttrsOf`, `*` into the element of a `listOf`, and `*` then
+`<name>` into an `attrListOf`. `either`, `coercedTo`, `nullOr`, `unique`,
+`functionTo` and a freeform type add no step. No exclusion passes any other
+nested type. An option goes when an exclusion is a prefix of its path, so
+`services.autorandr` drops every option below it.
+
+The walk carries the exclusions by path, since type nodes are shared. Each
+option keeps the rest of every exclusion that its path starts, and each
+nested edge consumes its step. A node whose options lost one to an exclusion
+lists that exclusion, relative to the node, in `excluded`, so its content and
+its id differ from the node without the exclusion. An exclusion that takes no
+option anywhere is a target error, which names it, unless it lies below a
+root option the driver skipped. The export, the generator and the forced
+value all leave the excluded options out.
+
+An embedded module list repeats its nested copies. `specialisation`,
+`virtualisation.vmVariant` and `virtualisation.vmVariantWithBootLoader` each
+embed the NixOS module list, which holds all three again. A pruned copy never
+repeats an unpruned one, so the walk descends into the nested copies, and
+keeping an embedded list needs its nested embeddings excluded as well.
+
+A removed option is one declared by `mkRemovedOptionModule`, which every
+definition fails by design. The exporter recognises it as an option with
+`visible = false` and `apply`, of type `unspecified`, without a description
+and without a default. Renamed options from `doRename` keep a description and
+stay. Removed options are left out at the root and in every set of options
+the walk reaches, and each set lists their paths in `removed`. At the pinned
+revision a bare NixOS configuration has 929 of them among 17,207 root
+options, and `systemd.network.networks.<name>.dhcpConfig` is one inside a
+type. A removed option gets no coverage entry, and evaluations leave the
+removed paths out of the forced value, since forcing one throws. The report
+gives their count, `--show-removed` on `fuzz` and `replay` lists them, and
+the JSON report always holds the full list as `removed`.
 
 ## Skipped root options
 
@@ -198,6 +252,12 @@ walk it writes a trace line `evalanche-schema {"start": <path>, "hasDefault": <b
 and after it a line `evalanche-schema {"done": <path>, "entry": <entry>, "types": <nodes>}`
 holding the option's entry and the type nodes new to that pass. The harness
 hands trace lines to the driver as they arrive.
+
+The walk also forces each type node inside an error context
+`evalanche-path <path>`, where the path is the node's option path in
+placeholder form as a JSON list. An abort's error trace therefore names the
+option paths the walk was in, and the longest is the innermost. A timeout or
+a heap exhaustion leaves no trace, and the path is then unknown.
 
 When a pass fails and its last trace line is a `start` line, the driver
 skips that option with the pass's error line. It keeps the entries and types
@@ -227,13 +287,15 @@ every evaluator as well, with the groups of evaluators that agree in
 below it, so any difference in the type shows in the entry. All schemas are
 pruned again with the larger set. A root freeform type that differs cannot be
 skipped, and it is a target error. The first evaluator's pruned schema is the
-result. Skipping is by whole root option,
-and paths inside a type, such as
-`specialisation.<name>.configuration.services.autorandr`, go with option
-selection in #26.
+result. Skipping is by whole root option. A path inside a type, such as
+`services.autorandr.profiles.<name>.config.<name>.transform`, is left out
+only by an exclusion, which the user writes. A bounded retry that excluded
+the innermost path after each abort did not converge on `specialisation`,
+since every nested copy of the module list aborts again.
 
 An option skipped after an abort is an `eval-error` entry on the coverage
-list, whose note carries the error lines. An option skipped because its export
+list, whose note carries the error lines and, when it lies below the root
+option, the innermost path, which `--exclude` can leave out instead. An option skipped because its export
 differs is an `export-mismatch` entry, whose note carries each group and its
 type id. `fuzz --strict` refuses both. `docs/generation.md`
 describes the entry.

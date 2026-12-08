@@ -424,18 +424,16 @@ def test_flake_baseline_failure():
 
 
 def test_flake_input_fetch_failure_names_the_input():
-    # Loading does not read the input `private`, so the baseline evaluation
-    # fetches it and fails.
+    # Loading does not read the input `private`, so the schema export, which
+    # runs before the baseline, fetches it and fails.
     result = evalanche("fuzz", "./flake-missing-input#service")
     assert result.returncode == 2
-    assert "baseline evaluation of `./flake-missing-input#service` failed" in (
-        result.stderr
-    )
-    for evaluator in ("cppnix", "lix"):
-        assert f"{evaluator}: eval-error" in result.stderr
-    assert result.stderr.count(
+    assert "schema export of `./flake-missing-input#service` failed" in result.stderr
+    assert any(f"{name}: opening file" in result.stderr for name in evaluator_names())
+    assert (
         "while fetching the flake input `path:/nonexistent/evalanche-private-input?"
-    ) == 2
+        in result.stderr
+    )
 
 
 def test_flake_unknown_target_name():
@@ -624,6 +622,7 @@ def test_schema_skips_a_root_option_whose_type_aborts():
             "path": ["broken"],
             "hasDefault": True,
             "errors": {name: MISSING for name in names},
+            "innermost": {name: ["broken"] for name in names},
             "differs": [],
         }
     ]

@@ -3,9 +3,8 @@
 A `configuration` target fuzzes part of an existing `evalModules` result, such
 as `nixosConfigurations.<name>`. The kind was settled in #15 and built in #25,
 which also added `--select` and the forcing rule for derivations. Derived
-paths, such as `system.build.toplevel`, come from #63. Option selection
-beyond root prefixes, `exclude` and the `outsideSelection` hint field belong
-to #26.
+paths, such as `system.build.toplevel`, come from #63. Exclusions, removed
+options and hints outside the selection come from #26.
 
 ## Fields
 
@@ -14,6 +13,7 @@ to #26.
   kind = "configuration";
   configuration = nixosConfigurations.web;
   options = [ [ "services" "nginx" ] ];
+  exclude ? [ ];
   derived ? [ [ "system" "build" "toplevel" ] ];
   hints ? { };
   budget ? null;
@@ -26,6 +26,10 @@ to #26.
 - **`options`**: the option selection, a non-empty list of option-path
   prefixes, each a non-empty list of strings. It is required, since NixOS,
   home-manager and flake-parts each declare hundreds of options.
+- **`exclude`**: option paths left out of export, generation and forcing,
+  each a non-empty list of strings. A path may cross into a type with
+  `<name>` and `*` steps, as
+  [Exclusions](#exclusions) describes. The list may be empty.
 - **`derived`**: the derived paths, a list of attribute paths of `config`,
   each a non-empty list of strings. The list may be empty, which turns
   derived paths off. Without the field the default applies, as
@@ -33,8 +37,8 @@ to #26.
 - **`hints`**, **`budget`** and **`libRoot`**: as on a `modules` target.
 
 `lib`, `specialArgs`, `class` and `modules` are target errors, since the
-configuration already fixes them. `exclude` is a target error until #26 adds
-it. Any other attribute is a target error as well.
+configuration already fixes them. Any other attribute is a target error as
+well.
 
 ## The probe module
 
@@ -70,9 +74,9 @@ The selection limits three things.
   `services.nginx.stateDir` with no default and an `apply` that throws, so
   plain forcing of `services.nginx` fails on every configuration, including
   the baseline. An option without a default that nothing defines throws the
-  same way. A default that throws is still forced, and so is a generated
-  definition of a removed option, which then fails its `apply` or its
-  assertion.
+  same way. A default that throws is still forced. Removed options are never
+  generated, and forcing leaves them out at every path, as
+  [Removed options](#removed-options) describes.
 - **Assertions**: when the configuration declares `options.assertions`,
   every evaluation checks `config.assertions` with `checkAssertWarn`, which
   forces whatever the assertions read, inside the selection or not. Loading
@@ -83,6 +87,58 @@ The report prints the selection on a `selection` line after the target, and
 the JSON report has `target.select` and `target.selectSource`, which is
 `field` for the `options` attribute and `flag` for `--select`.
 
+Overlapping prefixes are allowed and the wider one wins. On the pinned
+NixOS tree, `networking` with `networking.firewall` and
+`networking.firewall.enable` exported the same bytes as `networking` alone,
+and the forced values agreed as well.
+
+## Exclusions
+
+An exclusion is an option path left out of the export, of generation and of
+the forced value. `--exclude PATH` replaces the `exclude` attribute. It is
+repeatable, works on `fuzz`, `schema` and `replay` and on every target kind,
+with or without a selection, and takes the `lib.showOption` form. Unlike a
+selection prefix it may cross into a type with `<name>` and `*` steps, as in
+`specialisation.<name>.configuration.services.autorandr`. The steps match as
+path hints do, and [schema.md](schema.md) describes how the export carries
+them. An exclusion that takes no option in the export is a target error that
+names it.
+
+The forced value drops each excluded path after the selection. A name
+removes that attribute, `<name>` steps into every attribute of an attrset,
+and `*` into every element of a list. A step that meets any other value,
+such as `null` under `nullOr`, leaves it as it is. Reproducers inline the same
+step as `forcing.exclude`.
+
+The report prints the exclusions on an `exclude` line after the selection,
+and the JSON report has `target.exclude` and `target.excludeSource`, which is
+`field` for the attribute, `flag` for `--exclude`, and `null` without either.
+`--exclude` enters the corpus identity, as `--select` does, and the attribute
+stays out of it. `replay --target TARGET --exclude PATH` finds those entries,
+and `--exclude` without `--target` is a usage error.
+
+An embedded module list is the case exclusions inside types exist for.
+`specialisation`, `virtualisation.vmVariant` and
+`virtualisation.vmVariantWithBootLoader` each embed the NixOS module list and
+reach the type of `services.autorandr.profiles.<name>.config.<name>.transform`,
+whose metadata aborts the export at the pinned revision. The export skips the
+root option, and its `eval-error` coverage entry names that innermost path,
+which `--exclude` can leave out instead. Keeping an embedded list also needs
+its nested copies excluded, since each holds all three options again.
+
+## Removed options
+
+The export leaves out every option declared by `mkRemovedOptionModule`, at
+the root and inside types, since every definition of one fails by design.
+Evaluations leave the same paths out of the forced value, since a forced
+submodule value that holds one throws. At the pinned revision forcing
+`systemd.network.networks` with one entry failed on
+`systemd.network.networks.*.dhcpConfig` before this rule. The schema is
+therefore exported before the baseline. A removed option gets no coverage
+entry. The report gives the count on a `removed` line, `--show-removed` on
+`fuzz` and `replay` lists every path, and the JSON report always holds the
+list as `removed`.
+
 ## Forcing
 
 Every property forces values the same way, by `src/evalanche/force.nix`.
@@ -92,7 +148,8 @@ prints the result with `--strict`, and `merge` and `differential` print it
 with `--json` through the success walker, which prints a derivation as its
 `outPath` too. This applies to `modules` targets as well. Inside a
 selection, only options whose `isDefined` holds are forced, as the
-evaluation rule under option selection describes. A target with derived
+evaluation rule under option selection describes. Excluded and removed paths
+are never forced. A target with derived
 paths forces them after the selection, as
 [Derived paths](#derived-paths) describes.
 

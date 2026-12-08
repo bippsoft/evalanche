@@ -120,11 +120,18 @@ a node with only adding fields draws the near misses of its type.
 
 ## Load checks
 
-Each check is a target error with exit `2`, raised before the baseline. With
-hints present the schema is exported before the baseline as well.
+Each check is a target error with exit `2`, raised before the baseline, and
+the schema is exported before the baseline as well.
 
 - A path, type name or id that matches nothing, named with the nearest
-  existing path or type.
+  existing path or type. Under a selection or exclusions some of these are
+  skipped instead, as [Hints outside the selection](#hints-outside-the-selection)
+  describes.
+- A path hint at an option that `mkRemovedOptionModule` removed, which the
+  export leaves out and no definition passes. The error quotes the
+  replacement text that the option's `apply` throws, as in
+  `` which says "The option `old' can no longer be used since it's been removed. Use `keep.value` instead." ``.
+  This holds inside and outside the selection.
 - A hint below a replacing hint, by path or through a type with a replacing
   type hint.
 - More than one replacing field, `edges` with a replacing field other than
@@ -148,6 +155,28 @@ hints present the schema is exported before the baseline as well.
 - A `python` name that the Python file does not define, or a `python` field
   without a Python file.
 - An `expect` entry whose `option` matches no option path.
+
+## Hints outside the selection
+
+Under an option selection or exclusions (#26), a hint that lies outside them
+is skipped rather than refused, so one hint set serves several selections.
+
+- **Type keys**: a type name or id that matches no type in the selected
+  schema is skipped, since the type can exist outside the selection and the
+  export does not reach it. Without a selection or exclusions it stays an
+  error.
+- **Path keys**: a path inside an excluded part is skipped. A path outside
+  every selected prefix is checked in full against a partial export, which
+  exports only the root options such paths name, with the same driver and
+  limits as the main export. The path is skipped when the partial export has
+  it, or has it inside an excluded part. Any other path that matches nothing
+  stays an error, so a typo inside or outside the selection is still
+  refused.
+
+The report header lists each skipped hint on a `hint outside selection` line
+with its kind, key and source, and the JSON report lists them in
+`hints.outsideSelection`, each as `{ kind, key, source }`. `expect` entries
+are not skipped.
 
 ## Python hints
 
@@ -194,8 +223,8 @@ never matched is listed under `unused expect`.
 - **Report**: the header lists the digest, the sources, the Python file and
   each hint with its kind, key, fields and source. Coverage entries a
   replacing hint covers move to `covered by hint`. The JSON report gains a
-  `hints` field with the same data, `coveredByHint`, `unusedExpect` and an
-  empty `outsideSelection` until option selection lands in #26.
+  `hints` field with the same data, `coveredByHint`, `unusedExpect` and
+  `outsideSelection`, which lists the hints skipped outside the selection.
 - **Digest**: sha256 over the canonical JSON of the declarative hints and the
   bytes of the Python file.
 - **Signatures**: hints are never signature components.

@@ -24,7 +24,9 @@ Reasons:
   `permute` on for it.
 - `eval-error`: a root option the schema export skipped, since reading its
   type metadata aborted an evaluator or passed the export limits. The note
-  holds the error line of each evaluator that skipped it.
+  holds the error line of each evaluator that skipped it and, after an
+  abort below the root option, the innermost option path the walk was in,
+  which `--exclude` can leave out instead of the whole root option.
 - `export-mismatch`: a root option the schema export skipped, since its
   entry differs between evaluators. The note holds each group of evaluators
   that agree and the type id they gave.
@@ -237,7 +239,17 @@ def skipped_entry(item: dict) -> Entry:
     differed between evaluators."""
     if item["errors"]:
         reason = EVAL_ERROR
-        note = ", ".join(f"{name}: {line}" for name, line in item["errors"].items())
+        # The innermost path is shown when it lies below the root option.
+        innermost = {
+            name: path
+            for name, path in (item.get("innermost") or {}).items()
+            if list(path) != list(item["path"])
+        }
+        note = ", ".join(
+            f"{name}: {line}"
+            + (f" at {show_path(innermost[name])}" if name in innermost else "")
+            for name, line in item["errors"].items()
+        )
     else:
         reason = EXPORT_MISMATCH
         note = ", ".join(
@@ -257,3 +269,87 @@ def skipped_entry(item: dict) -> Entry:
 def blocking(entries: Iterable[Entry]) -> list[Entry]:
     """The entries that make `--strict` exit before the first evaluation."""
     return [e for e in entries if e.reason not in NOT_BLOCKING]
+
+
+# The types an option path passes through without a step of its own, as in
+# `edgeSteps` of `schema.nix`.
+_THROUGH = ("either", "coercedTo", "nullOr", "unique", "functionTo")
+
+
+def _edge_steps(node: dict, edge: str) -> tuple[str, ...] | None:
+    """The path steps a nested edge adds, or None when no path crosses it.
+    The rule is `edgeSteps` in `schema.nix`."""
+    name = node.get("name", "").split(" ", 1)[0]
+    functor = node.get("functor")
+    if edge == "freeformType":
+        return ()
+    if name in ("attrsOf", "lazyAttrsOf") and functor == "attrsWith":
+        placeholder = (node.get("payload") or {}).get("placeholder") or "name"
+        return (f"<{placeholder}>",)
+    if functor == "listOf":
+        return ("*",)
+    if name == "attrListOf" and functor == "attrListOf":
+        return ("*", "<name>")
+    if name in _THROUGH and functor == name:
+        return ()
+    return None
+
+
+def positions(schema: dict) -> Iterable[tuple[str, tuple[str, ...]]]:
+    """Every type node that holds options, with each option path it sits
+    at in placeholder form. A node is not entered again below itself."""
+    types = schema["types"]
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+
+    def walk(type_id: str, path: tuple[str, ...], stack: tuple[str, ...]):
+        if type_id in stack or (type_id, path) in seen:
+            return
+        seen.add((type_id, path))
+        node = types[type_id]
+        stack = (*stack, type_id)
+        if "options" in node:
+            yield type_id, path
+            for o in node["options"]:
+                yield from walk(o["type"], (*path, *o["path"]), stack)
+        for edge, child in (node.get("nested") or {}).items():
+            steps = _edge_steps(node, edge)
+            if steps is not None:
+                yield from walk(child, (*path, *steps), stack)
+
+    for o in schema["options"]:
+        yield from walk(o["type"], tuple(o["path"]), ())
+    if schema.get("freeformType") is not None:
+        yield from walk(schema["freeformType"], (), ())
+
+
+def _below(schema: dict, field: str) -> list[tuple[str, ...]]:
+    """The paths in `field` of the root and of every type node, each made
+    absolute by the paths the node sits at, sorted and without repeats."""
+    out = {tuple(p) for p in schema.get(field) or ()}
+    types = schema["types"]
+    for type_id, path in positions(schema):
+        for rel in types[type_id].get(field) or ():
+            out.add((*path, *rel))
+    return sorted(out)
+
+
+def removed_paths(schema: dict) -> list[tuple[str, ...]]:
+    """The options the export left out as declared by
+    `mkRemovedOptionModule`, at every path they sit at."""
+    return _below(schema, "removed")
+
+
+def excluded_paths(schema: dict) -> list[tuple[str, ...]]:
+    """The exclusions that took at least one option, at every path."""
+    return _below(schema, "excluded")
+
+
+def removed_at(schema: dict) -> list[tuple[str | None, tuple[str, ...], tuple[str, ...]]]:
+    """Each removed option as the type node that declares it, or None for a
+    root option, the path the node sits at, and the option's path relative
+    to the node."""
+    out = [(None, (), tuple(p)) for p in schema.get("removed") or ()]
+    types = schema["types"]
+    for type_id, path in positions(schema):
+        out += [(type_id, path, tuple(rel)) for rel in types[type_id].get("removed") or ()]
+    return out

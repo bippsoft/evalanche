@@ -11,6 +11,12 @@
 # default that throws and a generated definition of a removed option are
 # still forced. Overlapping prefixes keep the wider one.
 #
+# `exclude` drops the excluded option paths from a value before it is
+# forced (#26). A path is a list of names from the option root, where a
+# `<name>` step, or any step in angle brackets, matches every attribute of an
+# attrset and a `*` step every element of a list. A step that meets any
+# other value leaves it as it is, such as `null` under `nullOr`.
+#
 # `force` replaces each derivation with its `outPath` and does not descend
 # into it, so `--strict` forces a derivation as `--json` prints one. A
 # derivation is an attrset with `type = "derivation"` and `outPath`. It
@@ -74,6 +80,25 @@ let
           )) value.${name};
         }) (builtins.filter (name: value ? ${name}) names)
       );
+  isPlaceholder = name: builtins.match "<[^>]*>" name != null;
+  drop =
+    path: value:
+    let
+      name = builtins.head path;
+      rest = builtins.tail path;
+    in
+    if name == "*" then
+      (if builtins.isList value && rest != [ ] then map (drop rest) value else value)
+    else if !(builtins.isAttrs value) then
+      value
+    else if isPlaceholder name then
+      (if rest == [ ] then value else builtins.mapAttrs (_: drop rest) value)
+    else if !(value ? ${name}) then
+      value
+    else if rest == [ ] then
+      builtins.removeAttrs value [ name ]
+    else
+      value // { ${name} = drop rest value.${name}; };
   force =
     value:
     if builtins.isList value then
@@ -103,6 +128,7 @@ in
       in
       defined (at options path) path
     ) prefixes) config;
+  exclude = paths: value: builtins.foldl' (v: path: drop path v) value paths;
   inherit force;
   derive =
     config: paths:

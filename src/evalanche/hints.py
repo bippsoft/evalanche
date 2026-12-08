@@ -783,6 +783,10 @@ class HintTable:
         self.type_hints = type_hints
         self.module = module
         self._order_independent = order_independent
+        # The hints skipped since they lie outside the option selection,
+        # each as `{ kind; key; source; }`, which the report lists under
+        # `outsideSelection`.
+        self.outside: list[dict] = []
         # A group hint needs its prefixes tracked as well, or a hint set
         # with only group hints never reaches the generator.
         self.prefixes = {k[:i] for k in (*path_hints, *groups) for i in range(len(k) + 1)}
@@ -898,8 +902,14 @@ def resolve(
     evaluator: Evaluator,
     loaded: targets.LoadedTarget,
     options: tuple[tuple[str, str], ...] = (),
+    partial: Callable[[targets.Selection], dict] | None = None,
 ) -> HintTable:
-    """Resolve every key against `schema` and run the load checks."""
+    """Resolve every key against `schema` and run the load checks.
+    `partial` exports the root options under a selection, for path hints
+    outside the selection, and defaults to an export under `evaluator`
+    alone. Under an
+    option selection or exclusions, a hint that lies outside them is
+    skipped and recorded in `HintTable.outside` (#19, #26)."""
     analysis = Analysis(schema)
     if hints.empty and hints.python is None:
         return HintTable(hints, analysis, {}, {}, {}, None, {})
@@ -913,10 +923,18 @@ def resolve(
         found = nearest(key, all_paths)
         return '""' if found == "" else f"`{found}`"
 
+    # Under a selection or exclusions, a type the schema lacks can exist
+    # outside them, and a type key that matches nothing is skipped.
+    selecting = loaded.select is not None or bool(loaded.exclude)
+    outside: list[dict] = []
+
     # Type keys.
     type_hints: dict[str, list[Hint]] = {}
     for key, hint in hints.types.items():
         ids = type_ids(analysis, key)
+        if not ids and selecting:
+            outside.append({"kind": hint.kind, "key": key, "source": hint.source})
+            continue
         if not ids:
             names = {n.get("name", "") for n in analysis.types.values()} | set(analysis.types)
             found = nearest(key, names)
@@ -942,14 +960,23 @@ def resolve(
     path_hints: dict[tuple[str, ...], Hint] = {}
     groups: dict[tuple[str, ...], Hint] = {}
     positions: dict[tuple[str, ...], list[Position]] = {}
+    # Each with its hint error, built only when it is raised.
+    unresolved: dict[tuple[str, ...], tuple[Hint, Callable[[], str]]] = {}
     for key, hint in hints.paths.items():
         segments = parse_option(key)
         found = resolver.resolve(segments)
         if not found:
             reason = resolver.concrete[0] if resolver.concrete else "no option path matches it"
-            raise HintError(f"{hint.name()}: {reason}, the nearest path is {nearest_path(key)}")
+            unresolved[segments] = (
+                hint,
+                lambda hint=hint, reason=reason, key=key: (
+                    f"{hint.name()}: {reason}, the nearest path is {nearest_path(key)}"
+                ),
+            )
+            continue
         positions[segments] = found
         path_hints[segments] = hint
+    outside += outside_paths(unresolved, schema, evaluator, loaded, options, partial)
     for segments, hint in path_hints.items():
         for other, above in path_hints.items():
             if (
@@ -1012,7 +1039,7 @@ def resolve(
 
     module = load_python(hints)
     check_literals(hints, path_hints, positions, ordered, resolver, evaluator, loaded, options)
-    return HintTable(
+    table = HintTable(
         hints,
         analysis,
         {k: v for k, v in path_hints.items() if k not in groups},
@@ -1021,6 +1048,100 @@ def resolve(
         module,
         order_independent,
     )
+    table.outside = outside
+    return table
+
+
+def outside_paths(
+    unresolved: dict[tuple[str, ...], tuple[Hint, Callable[[], str]]],
+    schema: dict,
+    evaluator: Evaluator,
+    loaded: targets.LoadedTarget,
+    options: tuple[tuple[str, str], ...],
+    partial: Callable[[targets.Selection], dict] | None,
+) -> list[dict]:
+    """The path hints the schema lacks that lie outside the selection, as
+    `HintTable.outside` records them. A path inside an excluded part is
+    outside. A path outside every selected prefix is checked in full
+    against a partial export of the root options it names, and it is outside
+    when that export has it, inside an excluded part or not. Any other path
+    is a hint error, and so is a path to a removed option."""
+    if not unresolved:
+        return []
+    out: list[dict] = []
+    later: list[tuple[str, ...]] = []
+    for segments, (hint, error) in sorted(unresolved.items()):
+        _refuse_removed(hint, segments, schema, evaluator, loaded, options)
+        if _excluded(segments, schema):
+            out.append({"kind": hint.kind, "key": hint.key, "source": hint.source})
+        elif loaded.select is not None and not any(
+            segments[: len(p)] == p or p[: len(segments)] == segments for p in loaded.select
+        ):
+            later.append(segments)
+        else:
+            raise HintError(error())
+    if not later:
+        return out
+    if partial is None:
+        from evalanche import export
+
+        def partial(select: targets.Selection) -> dict:
+            return export.export((evaluator,), loaded, 3, options, select=select).schema
+
+    part = partial(tuple(later))
+    resolver = Resolver(Analysis(part))
+    for segments in later:
+        hint, error = unresolved[segments]
+        _refuse_removed(hint, segments, part, evaluator, loaded, options)
+        if resolver.resolve(segments) or _excluded(segments, part):
+            out.append({"kind": hint.kind, "key": hint.key, "source": hint.source})
+        else:
+            raise HintError(error())
+    return out
+
+
+def _excluded(segments: tuple[str, ...], schema: dict) -> bool:
+    return any(segments[: len(e)] == e for e in coverage.excluded_paths(schema))
+
+
+def _refuse_removed(
+    hint: Hint,
+    segments: tuple[str, ...],
+    schema: dict,
+    evaluator: Evaluator,
+    loaded: targets.LoadedTarget,
+    options: tuple[tuple[str, str], ...],
+) -> None:
+    """Raise when `segments` names an option the export left out as removed,
+    quoting the text its `apply` throws, which is the replacement text given
+    to `mkRemovedOptionModule`."""
+    for type_id, at, rel in coverage.removed_at(schema):
+        if (*at, *rel) != segments:
+            continue
+        steps = () if type_id is None else Resolver(Analysis(schema)).witnesses()[type_id]
+        option = "[ " + " ".join(targets.nix_string(n) for n in rel) + " ]"
+        expression = (
+            f"let target = {loaded.locked.expression}; in "
+            f"{walker()}.removedApply target {_steps_nix(steps)} {option}"
+        )
+        result = harness.evaluate(
+            harness.Evaluation(
+                evaluator,
+                harness.Expression(expression),
+                limits=harness.Limits(timeout=None, heap=None),
+                store=loaded.store_option(),
+                options=options,
+                json=True,
+            )
+        )
+        said = (
+            ""
+            if result.exit_code == 0
+            else f", which says \"{targets.failure_message(result).splitlines()[0]}\""
+        )
+        raise HintError(
+            f"{hint.name()} names an option removed with `mkRemovedOptionModule`{said}"
+        )
 
 
 def _group_check(hint: Hint, pos: Group, analysis: Analysis) -> None:

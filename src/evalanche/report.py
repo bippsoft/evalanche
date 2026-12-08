@@ -95,6 +95,12 @@ class Context:
     corpus_dir: str | None = None
     # The time the corpus replay took before exploring.
     replay_seconds: float = 0.0
+    # The option paths the export left out as declared by
+    # `mkRemovedOptionModule`, and whether `--show-removed` lists them.
+    removed: list[tuple[str, ...]] = field(default_factory=list)
+    show_removed: bool = False
+    # The hints skipped since they lie outside the option selection.
+    outside: list[dict] = field(default_factory=list)
 
     def explored_nothing(self) -> bool:
         """Whether the corpus replay left no time to explore."""
@@ -379,6 +385,9 @@ def hint_lines(context: Context) -> list[str]:
         fields = ", ".join(entry["fields"])
         parts = [entry["kind"], key] + ([fields] if fields else []) + [entry["source"]]
         out.append(f"            {'  '.join(parts)}")
+    for item in context.outside:
+        key = item["key"] or '""'
+        out.append(f"            hint outside selection  {item['kind']}  {key}  {item['source']}")
     return out
 
 
@@ -437,7 +446,9 @@ def human(context: Context) -> str:
         f"target      {loaded.name} (kind {loaded.kind}, {SOURCES[loaded.source]})",
         *([f"ref         {loaded.flake_ref}"] if loaded.flake_ref else []),
         *([f"selection   {select_line(loaded)}"] if loaded.select is not None else []),
+        *([f"exclude     {exclude_line(loaded)}"] if loaded.exclude else []),
         *([f"derived     {derived_line(loaded)}"] if shows_derived(loaded) else []),
+        *([f"removed     {removed_line(context.removed)}"] if context.removed else []),
         f"root        {loaded.root}",
         f"lib         {context.lib_line()}",
         f"evaluators  {context.evaluator('cppnix')}, {context.evaluator('lix')}",
@@ -463,6 +474,9 @@ def human(context: Context) -> str:
     lines.append(f"coverage, {len(entries)} {noun} without full strategy")
     lines += [f"  {entry.line()}" for entry in entries]
     lines.append("")
+    if context.removed and context.show_removed:
+        lines += removed_lines(context.removed)
+        lines.append("")
     if context.covered:
         noun = "option" if len(context.covered) == 1 else "options"
         lines.append(f"covered by hint, {len(context.covered)} {noun}")
@@ -510,6 +524,25 @@ def select_line(loaded) -> str:
     paths = ", ".join(targets.show_attr_path(prefix) for prefix in loaded.select)
     source = "--select" if loaded.select_source == "flag" else "options attribute"
     return f"{paths} ({source})"
+
+
+def exclude_line(loaded) -> str:
+    """The exclusions in `lib.showOption` form and their source."""
+    paths = ", ".join(coverage.show_path(path) for path in loaded.exclude)
+    source = "--exclude" if loaded.exclude_source == "flag" else "exclude attribute"
+    return f"{paths} ({source})"
+
+
+def removed_line(removed: list[tuple[str, ...]]) -> str:
+    """The count of options left out as removed."""
+    noun = "option" if len(removed) == 1 else "options"
+    return f"{len(removed)} {noun} declared by mkRemovedOptionModule left out"
+
+
+def removed_lines(removed: list[tuple[str, ...]]) -> list[str]:
+    """The `--show-removed` section."""
+    noun = "option" if len(removed) == 1 else "options"
+    return [f"removed, {len(removed)} {noun}", *(f"  {coverage.show_path(p)}" for p in removed)]
 
 
 def shows_derived(loaded) -> bool:
@@ -807,6 +840,8 @@ def to_json(context: Context) -> dict:
             "root": loaded.root,
             "select": None if loaded.select is None else [list(p) for p in loaded.select],
             "selectSource": loaded.select_source,
+            "exclude": [list(p) for p in loaded.exclude],
+            "excludeSource": loaded.exclude_source,
             "derived": [list(p) for p in loaded.derived],
             "derivedSource": loaded.derived_source,
         },
@@ -834,6 +869,7 @@ def to_json(context: Context) -> dict:
             "explored": not context.explored_nothing(),
         },
         "coverage": [entry.to_json() for entry in context.coverage],
+        "removed": [list(p) for p in context.removed],
         "hints": hints_json(context),
         "corpus": None if context.corpus is None else [r.to_json() for r in context.corpus],
         "failures": failures,
@@ -907,7 +943,7 @@ def hints_json(context: Context) -> dict | None:
             {"message": e.message, "option": e.option, "at": e.at, "source": e.source}
             for e in context.run.unused_expect
         ],
-        "outsideSelection": [],
+        "outsideSelection": list(context.outside),
     }
 
 

@@ -1,4 +1,5 @@
 {
+  "excluded": [],
   "fingerprintDepth": 3,
   "freeformType": null,
   "options": [
@@ -173,7 +174,8 @@
       "visible": true
     }
   ],
-  "schemaVersion": 3,
+  "removed": [],
+  "schemaVersion": 4,
   "skipped": [],
   "types": {
     "attrTag-d53110c7238c": {

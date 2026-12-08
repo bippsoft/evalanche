@@ -68,7 +68,9 @@ class DifferentialFuzzer(Fuzzer):
 
     def evaluation(self, evaluator, candidate: Candidate, timeout: float):
         expression = success.expression(
-            targets.evaluation_expression(self.loaded.locked, (candidate.path,))
+            targets.evaluation_expression(
+                self.loaded.locked, (candidate.path,), self.loaded.removed
+            )
         )
         return harness.Evaluation(
             evaluator,

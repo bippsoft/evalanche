@@ -170,6 +170,22 @@ def parser() -> argparse.ArgumentParser:
         help="fuzz only the options under PATH, such as services.nginx, repeatable, "
         "replaces the `options` of a configuration target",
     )
+    select_flag.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="leave the options under PATH out of export, generation and forcing, such as "
+        "specialisation.<name>.configuration.services.autorandr, repeatable, "
+        "replaces the `exclude` of a configuration target",
+    )
+
+    removed_flag = argparse.ArgumentParser(add_help=False)
+    removed_flag.add_argument(
+        "--show-removed",
+        action="store_true",
+        help="list every option the export left out as removed by mkRemovedOptionModule",
+    )
 
     derived_flags = argparse.ArgumentParser(add_help=False)
     derived_choice = derived_flags.add_mutually_exclusive_group()
@@ -322,6 +338,7 @@ def parser() -> argparse.ArgumentParser:
             schema_flags,
             export_flags,
             corpus_flags,
+            removed_flag,
             json_flag,
         ],
         help="fuzz one target",
@@ -365,6 +382,7 @@ def parser() -> argparse.ArgumentParser:
             hint_flags,
             export_flags,
             corpus_flags,
+            removed_flag,
             json_flag,
         ],
         help="replay recorded failures",
@@ -497,6 +515,7 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
         args.file,
         targets.parse_select(args.select),
         targets.parse_derived(args.derived, args.no_derived),
+        targets.parse_exclude(args.exclude),
     )
     chosen = evaluators(args)
     loaded = targets.load(chosen[0], target)
@@ -506,19 +525,24 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     )
     if loaded.select is not None:
         print(f"selection: {report.select_line(loaded)}", file=sys.stderr)
+    if loaded.exclude:
+        print(f"exclude: {report.exclude_line(loaded)}", file=sys.stderr)
     if loaded.derived or loaded.derived_source == "flag":
         print(f"derived: {report.derived_line(loaded)}", file=sys.stderr)
     cppnix = evaluator(args, CPPNIX.name)
-    # Hints are read and checked before the baseline, so a load error
-    # exits 2 first. The checks need the schema, which is otherwise
-    # exported after the baseline.
+    # The schema is exported and the hints are read and checked before the
+    # baseline, so a load error exits 2 first, and the baseline leaves out
+    # the options the export found removed.
     hint_set = hints.read(cppnix, loaded, args.hints, args.no_hints, options)
-    schema = table = None
+    schema = export_schema(chosen, loaded, args.fingerprint_depth, options, export_limits(args))
+    removed = coverage.removed_paths(schema)
+    loaded = dataclasses.replace(loaded, removed=tuple(removed))
+    table = None
     if not hint_set.empty or hint_set.python is not None:
-        schema = export_schema(
-            chosen, loaded, args.fingerprint_depth, options, export_limits(args)
+        table = hints.resolve(
+            hint_set, schema, cppnix, loaded, options,
+            partial_export(chosen, loaded, args.fingerprint_depth, options, export_limits(args)),
         )
-        table = hints.resolve(hint_set, schema, cppnix, loaded, options)
         print(
             f"hints: {len(hint_set.entries())} in effect from "
             f"{', '.join(hint_set.source_labels())}, digest {hint_set.digest[:12]}",
@@ -538,10 +562,6 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
     deadline = (
         None if run_budget.time_budget is None else time.monotonic() + run_budget.time_budget
     )
-    if schema is None:
-        schema = export_schema(
-            chosen, loaded, args.fingerprint_depth, options, export_limits(args)
-        )
     all_entries = coverage.build(strategies.Analysis(schema))
     entries, covered = (all_entries, []) if table is None else hints.split_coverage(all_entries, table)
     if merge.PERMUTE in relations:
@@ -590,6 +610,9 @@ def fuzz_in(args: argparse.Namespace, workdir: Path) -> int:
             corpus=None if store is None else (results or []),
             corpus_dir=None if store is None else str(store.root),
             replay_seconds=replay_seconds,
+            removed=removed,
+            show_removed=args.show_removed,
+            outside=[] if table is None else table.outside,
         )
 
     empty = fuzz.RunResult(0, 0.0, "", [], [], run_seed)
@@ -807,6 +830,10 @@ def run_replay(args: argparse.Namespace) -> int:
         raise targets.UsageError(
             "`--select` picks the stored selection of `--target`, and each entry keeps its own otherwise"
         )
+    if args.exclude and not args.target:
+        raise targets.UsageError(
+            "`--exclude` picks the stored exclusions of `--target`, and each entry keeps its own otherwise"
+        )
     if (args.derived or args.no_derived) and not args.target:
         flag = "--derived" if args.derived else "--no-derived"
         raise targets.UsageError(
@@ -846,6 +873,7 @@ def select_entries(store: corpus.Corpus, args: argparse.Namespace):
                 args.file,
                 targets.parse_select(args.select),
                 targets.parse_derived(args.derived, args.no_derived),
+                targets.parse_exclude(args.exclude),
             )
         )
         directories = [d for d in directories if d.target.get("identity") == wanted]
@@ -921,9 +949,14 @@ def replay_target(args, store: corpus.Corpus, directory: corpus.TargetDir, entri
         schema = export_schema(
             chosen, loaded, DEFAULT_FINGERPRINT_DEPTH, options, export_limits(args)
         )
+        out["removed"] = coverage.removed_paths(schema)
+        loaded = dataclasses.replace(loaded, removed=tuple(out["removed"]))
         table = None
         if not hint_set.empty or hint_set.python is not None:
-            table = hints.resolve(hint_set, schema, cppnix, loaded, options)
+            table = hints.resolve(
+                hint_set, schema, cppnix, loaded, options,
+                partial_export(chosen, loaded, DEFAULT_FINGERPRINT_DEPTH, options, export_limits(args)),
+            )
             out["hints"]["now"] = hint_set.digest
         stores = PrivateStores.create(workdir, chosen)
         seed_stores(stores, chosen, loaded)
@@ -1033,6 +1066,7 @@ def replay_report(args, store: corpus.Corpus, replayed: list[dict], code: int) -
                     "ref": t["ref"],
                     "hints": t["hints"],
                     "error": t["error"],
+                    "removed": [list(p) for p in t.get("removed") or ()],
                     "entries": [r.to_json() for r in t["results"]],
                 }
                 for t in replayed
@@ -1055,6 +1089,11 @@ def replay_report(args, store: corpus.Corpus, replayed: list[dict], code: int) -
         if target["error"] is not None:
             lines += [f"  target error: {line}" for line in target["error"].splitlines()[:1]]
             lines += [f"    {line}" for line in target["error"].splitlines()[1:]]
+        removed = target.get("removed") or []
+        if removed:
+            lines.append(f"  removed   {report.removed_line(removed)}")
+            if args.show_removed:
+                lines += [f"  {line}" for line in report.removed_lines(removed)]
         for result in target["results"]:
             lines += [f"  {line}" for line in report.result_lines(result)]
         lines.append("")
@@ -1112,7 +1151,12 @@ def evaluator(args: argparse.Namespace, name: str) -> Evaluator:
 def run_schema(args: argparse.Namespace) -> int:
     """Export the option tree of a target under every evaluator and print
     the reference evaluator's schema."""
-    target = targets.from_arguments(args.target, args.file, targets.parse_select(args.select))
+    target = targets.from_arguments(
+        args.target,
+        args.file,
+        targets.parse_select(args.select),
+        exclude=targets.parse_exclude(args.exclude),
+    )
     chosen = evaluators(args)
     loaded = targets.load(chosen[0], target)
     result = export.export(
@@ -1122,6 +1166,22 @@ def run_schema(args: argparse.Namespace) -> int:
         print(f"skipped {coverage.skipped_entry(item).line()}", file=sys.stderr)
     sys.stdout.write(result.text())
     return EXIT_OK
+
+
+def partial_export(
+    chosen: tuple[Evaluator, ...],
+    loaded: targets.LoadedTarget,
+    depth: int,
+    options: tuple[tuple[str, str], ...],
+    limits: export.Limits,
+):
+    """The schema of the root options a selection names, exported under
+    every evaluator in `chosen`, for path hints outside the selection."""
+
+    def run(select: targets.Selection) -> dict:
+        return export.export(chosen, loaded, depth, options, limits, select=select).schema
+
+    return run
 
 
 def export_limits(args: argparse.Namespace) -> export.Limits:

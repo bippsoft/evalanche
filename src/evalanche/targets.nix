@@ -1,7 +1,8 @@
 # Target loading. Every function here returns a normalised target
 #
 #   { name; kind; lib; libSource; libRoot; libRootSource; hints; budget;
-#     select; selectSource; derived; derivedSource; extend; }
+#     select; selectSource; exclude; excludeSource; derived; derivedSource;
+#     extend; }
 #
 # with `modules`, `specialArgs` and `class` on the `modules` kind and
 # `configuration` on the `configuration` kind. `extend generated` gives the
@@ -120,6 +121,21 @@ let
     else
       null;
 
+  # The error of an `exclude` attribute or of `--exclude` paths, or null.
+  # A path may hold `<name>` and `*` steps, which cross into types.
+  excludeError =
+    what: paths:
+    if !builtins.isList paths then
+      "${what} must be a list of option paths, got a ${typeName paths}"
+    else if
+      builtins.any (
+        path: !(builtins.isList path) || path == [ ] || !(builtins.all builtins.isString path)
+      ) paths
+    then
+      "${what} must hold option paths written as non-empty lists of strings, such as `[ \"services\" \"autorandr\" ]`"
+    else
+      null;
+
   # The derived paths a configuration gets without the field: the NixOS
   # and nix-darwin system derivation when the configuration has one.
   defaultDerived =
@@ -145,8 +161,9 @@ let
     };
 
   # The fields that every kind shares: hints, budget, libRoot, the
-  # selection and the derived paths. `select` is the `--select` override or
-  # null, and `derived` the `--derived` or `--no-derived` override or null.
+  # selection, the exclusions and the derived paths. `select` is the
+  # `--select` override or null, `exclude` the `--exclude` override or null,
+  # and `derived` the `--derived` or `--no-derived` override or null.
   # `derivedDefault` is a function, so a field or a flag never evaluates
   # the configuration to find the default.
   common =
@@ -157,6 +174,8 @@ let
       libSource,
       select,
       selectField,
+      exclude,
+      excludeField,
       derived,
       derivedDefault,
     }:
@@ -200,6 +219,22 @@ let
           "field"
         else
           null;
+      # The option paths left out of export, generation and forcing (#26),
+      # a list that may be empty. `--exclude` replaces the field.
+      exclude =
+        if exclude != null then
+          exclude
+        else if excludeField != null then
+          excludeField
+        else
+          [ ];
+      excludeSource =
+        if exclude != null then
+          "flag"
+        else if excludeField != null then
+          "field"
+        else
+          null;
       # The derived paths, compared by `merge` and `differential` and
       # forced by every property (#63). `--derived` and `--no-derived`
       # replace the field, and the field replaces the default.
@@ -239,7 +274,8 @@ let
 
   # Validate a target attrset and dispatch on its kind. `defaultLib` is used
   # when a `modules` target omits `lib`, and `defaultLibSource` names where
-  # it came from. `select` is the `--select` override, or null.
+  # it came from. `select` is the `--select` override, and `exclude` the
+  # `--exclude` override, or null.
   normalise =
     {
       name,
@@ -247,6 +283,7 @@ let
       defaultLib,
       defaultLibSource,
       select ? null,
+      exclude ? null,
       derived ? null,
     }:
     let
@@ -264,6 +301,7 @@ let
           defaultLib
           defaultLibSource
           select
+          exclude
           derived
           ;
       }
@@ -273,6 +311,7 @@ let
           name
           raw
           select
+          exclude
           derived
           ;
       }
@@ -298,6 +337,7 @@ let
       defaultLib,
       defaultLibSource,
       select,
+      exclude,
       derived,
     }:
     let
@@ -330,10 +370,12 @@ let
           raw
           lib
           select
+          exclude
           derived
           ;
         libSource = if raw ? lib then "target" else defaultLibSource;
         selectField = null;
+        excludeField = null;
         derivedDefault = _: [ ];
       }
       // {
@@ -359,6 +401,7 @@ let
       name,
       raw,
       select,
+      exclude,
       derived,
     }:
     let
@@ -397,6 +440,8 @@ let
       fail name "missing attribute `options`, the option paths to fuzz, such as `[ [ \"services\" \"nginx\" ] ]`"
     else if raw ? options && prefixesError "attribute `options`" raw.options != null then
       fail name (prefixesError "attribute `options`" raw.options)
+    else if raw ? exclude && excludeError "attribute `exclude`" raw.exclude != null then
+      fail name (excludeError "attribute `exclude`" raw.exclude)
     else if commonError raw != null then
       fail name (commonError raw)
     else
@@ -405,11 +450,13 @@ let
           name
           raw
           select
+          exclude
           derived
           ;
         lib = (extend [ ])._module.args.evalancheLib;
         libSource = "configuration";
         selectField = raw.options or null;
+        excludeField = raw.exclude or null;
         derivedDefault = _: defaultDerived (extend [ ]).config;
       }
       // {
@@ -421,6 +468,7 @@ let
     "kind"
     "configuration"
     "options"
+    "exclude"
     "hints"
     "budget"
     "libRoot"
@@ -570,13 +618,19 @@ in
 rec {
   inherit errorMarker;
 
-  # `select` is the `--select` override in each of these, or null, and
-  # `derived` the `--derived` or `--no-derived` override, or null.
+  # `select` is the `--select` override in each of these, or null,
+  # `derived` the `--derived` or `--no-derived` override, or null, and
+  # `exclude` the `--exclude` override, or null.
   fromFlake =
-    ref: flake: name: select: derived:
+    ref: flake: name: select: derived: exclude:
     normalise (
       {
-        inherit name select derived;
+        inherit
+          name
+          select
+          derived
+          exclude
+          ;
         raw = pick "flake `${ref}`" (flakeTargets ref flake) name;
       }
       // flakeDefaults flake
@@ -584,7 +638,7 @@ rec {
 
   # A dotted fragment, `FLAKEREF#a.b.c`, read as an attribute path.
   fromFlakePath =
-    ref: flake: path: select: derived:
+    ref: flake: path: select: derived: exclude:
     let
       raw = atPath ref flake path;
       name = pinnedLib.showOption path;
@@ -599,26 +653,37 @@ rec {
             raw
             select
             derived
+            exclude
             ;
         }
         // flakeDefaults flake
       );
 
   fromFile =
-    file: name: select: derived:
+    file: name: select: derived: exclude:
     normalise (
       {
-        inherit name select derived;
+        inherit
+          name
+          select
+          derived
+          exclude
+          ;
         raw = pick "target file `${toString file}`" (fileTargets file) name;
       }
       // pinnedDefaults
     );
 
   fromPaths =
-    name: paths: select: derived:
+    name: paths: select: derived: exclude:
     normalise (
       {
-        inherit name select derived;
+        inherit
+          name
+          select
+          derived
+          exclude
+          ;
         raw.modules = paths ++ map missingArgModule paths;
       }
       // pinnedDefaults
@@ -626,12 +691,12 @@ rec {
 
   listFlake =
     ref: flake:
-    map (name: describe (fromFlake ref flake name null null)) (
+    map (name: describe (fromFlake ref flake name null null null)) (
       builtins.attrNames (flakeTargets ref flake)
     );
 
   listFile =
-    file: map (name: describe (fromFile file name null null)) (builtins.attrNames (fileTargets file));
+    file: map (name: describe (fromFile file name null null null)) (builtins.attrNames (fileTargets file));
 
   inherit describe;
 
@@ -658,12 +723,14 @@ rec {
           budget
           select
           selectSource
+          exclude
+          excludeSource
           derived
           derivedSource
           ;
         # Loading evaluates the modules of a `modules` target only for a
         # selection, since a flake input that loading does not read is
-        # fetched by the baseline under configuration isolation. Without a
+        # fetched by the schema export under configuration isolation. Without a
         # selection the schema tells, and this is null.
         assertions =
           if target.kind == "configuration" || target.select != null then
@@ -690,7 +757,8 @@ rec {
   # `generated` is the path of a generated file, which holds a function of
   # the target that returns a module, so that generated text is evaluated
   # where `target` is bound. The result is the configuration without
-  # `_module`, cut to the option selection when there is one, with every
+  # `_module`, cut to the option selection when there is one, without the
+  # excluded paths and the removed ones the schema export found, with every
   # derivation replaced by its `outPath` by `force.nix`, and then forced by
   # `--strict`. When the target declares `options.assertions`, the
   # configuration is checked with `lib.asserts.checkAssertWarn` first, so
@@ -715,9 +783,9 @@ rec {
             config
         else
           config;
-      value = forcing.force (
-        if target.select == null then checked else forcing.select result.options target.select checked
-      );
+      selected =
+        if target.select == null then checked else forcing.select result.options target.select checked;
+      value = forcing.force (forcing.exclude (target.exclude ++ target.removed or [ ]) selected);
     in
     if target.derived == [ ] then
       value
@@ -749,7 +817,7 @@ rec {
                 class
                 ;
             };
-        inherit (target) select;
+        inherit (target) select exclude;
       }
       // args
     );

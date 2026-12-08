@@ -58,11 +58,18 @@ def test_prune_without_skips_keeps_every_type():
 def test_union_covers_every_evaluator_in_path_order():
     skipped = union([run("one", ["c"]), run("two", ["b"], ["c"]), run("three")])
     assert skipped == [
-        {"path": ["b"], "hasDefault": True, "errors": {"two": "two error"}, "differs": []},
+        {
+            "path": ["b"],
+            "hasDefault": True,
+            "errors": {"two": "two error"},
+            "innermost": {},
+            "differs": [],
+        },
         {
             "path": ["c"],
             "hasDefault": True,
             "errors": {"one": "one error", "two": "two error"},
+            "innermost": {},
             "differs": [],
         },
     ]
@@ -83,6 +90,7 @@ def test_mismatches_group_the_evaluators_that_agree():
             "path": ["c"],
             "hasDefault": True,
             "errors": {},
+            "innermost": {},
             "differs": [
                 {"evaluators": ["one", "three"], "type": "only-c"},
                 {"evaluators": ["two"], "type": "other"},

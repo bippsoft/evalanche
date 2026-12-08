@@ -240,7 +240,8 @@ def _result(loaded: targets.LoadedTarget, extra_args: bool, level: int) -> str:
 
 
 def _checked(loaded: targets.LoadedTarget, assertions: bool) -> str:
-    """The checked configuration, cut to the selection and forced as
+    """The checked configuration, cut to the selection, without the
+    excluded paths, and forced as
     `force.nix` forces it. With derived paths it is `{ value; derived; }`,
     with `value` forced first, as `targets.nix` evaluates it."""
     lib = "result._module.args.evalancheLib" if loaded.kind == CONFIGURATION else "target.lib"
@@ -252,6 +253,9 @@ def _checked(loaded: targets.LoadedTarget, assertions: bool) -> str:
         )
     if loaded.select is not None:
         checked = f"forcing.select result.options {targets.nix_select(loaded.select)} ({checked})"
+    if loaded.exclude or loaded.removed:
+        left_out = targets.nix_select((*loaded.exclude, *loaded.removed))
+        checked = f"forcing.exclude {left_out} ({checked})"
     value = f"forcing.force ({checked})"
     if not loaded.derived:
         return value
