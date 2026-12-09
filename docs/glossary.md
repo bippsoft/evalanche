@@ -365,16 +365,18 @@ paths it is the `value` of `{ value; derived; }` ([#63][i63]).
 
 ## Fuzz check budget
 
-The wall time the `fuzz` check is designed to stay under on each CI platform,
-5 minutes on `ubuntu-24.04` and `ubuntu-24.04-arm` and 8 minutes on
-`macos-15`, counted without installing Nix or fetching the closure. It is a
-design limit and not a check failure. Settled in [#30][c30].
+The wall time each fuzz check, `fuzz`, `catalogue` and `catalogue-merge`, is
+designed to stay under on each CI platform, 5 minutes on `ubuntu-24.04` and
+`ubuntu-24.04-arm` and 8 minutes on `macos-15`, counted without installing
+Nix or fetching the closure. It is a design limit and not a check failure.
+A check over it gets a warning and a row in the job summary. Settled in
+[#30][c30], split into three checks in #96.
 
 ## Fuzz step timeout
 
-The step `timeout-minutes` on the `fuzz` build of a check job, twice the
-`fuzz` budget for its platform, so that only a hang fails the step. Settled
-in [#53][c53].
+The step `timeout-minutes` on the build of a fuzz check job, twice the
+fuzz check budget for its platform, so that only a hang fails the step.
+Settled in [#53][c53].
 
 ## Generated module
 

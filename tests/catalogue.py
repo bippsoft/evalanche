@@ -2,8 +2,10 @@
 
 Each row names a fixture target in `tests/fixtures/fuzz`, the arguments it
 runs with, its seed and `--max-examples`, and the result the run must give.
-`tests/test_catalogue.py` runs every row in the `fuzz` flake check, and
-`tests/seed_catalogue.py` measures the rows outside it.
+`tests/test_catalogue_merge.py` runs the rows with a `merge` property in
+the `catalogue-merge` flake check, `tests/test_catalogue.py` runs every other
+row in the `catalogue` check, and `tests/seed_catalogue.py` measures the
+rows outside them. The split keeps each check within its budget (#96).
 
 - **Planted rows** exit 1 with exactly the listed signatures. Each signature
   has its exact components, its shrunk definitions, and the exit code of its
@@ -264,6 +266,13 @@ class Row:
     args: tuple[str, ...] = ()
     # An exact old line and new line for the pinned `lib/modules.nix`.
     lib_patch: tuple[str, str] | None = None
+
+    @property
+    def merge(self) -> bool:
+        """Whether the row runs `merge` or one of its relations, which puts it
+        in the `catalogue-merge` check."""
+        properties = [b for a, b in zip(self.args, self.args[1:]) if a == "--property"]
+        return any(p == "merge" or p.startswith("merge.") for p in properties)
 
     def argv(
         self, *, json: bool = True, seed: int | None = None, max_examples: int | None = None

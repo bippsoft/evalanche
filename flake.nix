@@ -131,6 +131,58 @@
           evalanche = self.packages.${pkgs.stdenv.hostPlatform.system}.evalanche;
           # Checks that read the host store, which the darwin sandbox denies.
           hostStore = lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin { __noChroot = true; };
+          # Run the fuzz loop on the fixtures under both evaluators with the
+          # pytest files `tests`, run the reproducers it prints, and replay
+          # the corpus it writes. A reproducer fetches the pinned nixpkgs by
+          # its NAR hash, so the source is added to a private store first,
+          # under the name `fetchTarball` gives it, and nothing is
+          # downloaded. `git` builds the `git+file` flake that stands in for
+          # a remote flake, and Lix fetches it with `git`.
+          fuzzCheck =
+            name: tests:
+            pkgs.runCommand "evalanche-${name}"
+              {
+                nativeBuildInputs = [
+                  evalanche
+                  pkgs.git
+                  (pkgs.python3.withPackages (ps: [
+                    (ps.toPythonModule evalanche)
+                    ps.pytest
+                  ]))
+                ];
+                src = lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.unions (
+                    tests
+                    ++ [
+                      ./tests/reproduce.py
+                      ./tests/catalogue.py
+                      ./tests/fixtures/fuzz
+                    ]
+                  );
+                };
+                env = evaluatorEnv pkgs;
+              }
+              ''
+                cp -r $src/tests tests
+                chmod -R u+w tests
+                export HOME=$TMPDIR/home
+                export NIX_STORE_DIR=$TMPDIR/store
+                export NIX_STATE_DIR=$TMPDIR/state
+                export NIX_LOG_DIR=$TMPDIR/log
+                export NIX_CONF_DIR=$TMPDIR/conf
+                mkdir -p $HOME $NIX_CONF_DIR
+                # Locking a flake ref reads the global flake registry, which
+                # the sandbox cannot download. CppNix ignores `flake-registry`
+                # in a file that does not enable `flakes` itself.
+                printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
+                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
+                  store add --mode nar --name source ${nixpkgs}
+                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" ${
+                  lib.concatMapStringsSep " " (test: "tests/${baseNameOf test}") tests
+                }
+                touch $out
+              '';
         in
         {
           inherit evalanche;
@@ -281,56 +333,16 @@
                 touch $out
               '';
 
-          # Run the fuzz loop on the fixtures, the merge relations and the
-          # fixture catalogue under both evaluators, run the reproducers
-          # it prints, and replay the corpus it writes. A
-          # reproducer fetches the pinned nixpkgs by its NAR hash, so the
-          # source is added to a private store first, under the name
-          # `fetchTarball` gives it, and nothing is downloaded. `git` builds the `git+file` flake that stands in
-          # for a remote flake, and Lix fetches it with `git`.
-          fuzz =
-            pkgs.runCommand "evalanche-fuzz"
-              {
-                nativeBuildInputs = [
-                  evalanche
-                  pkgs.git
-                  (pkgs.python3.withPackages (ps: [
-                    (ps.toPythonModule evalanche)
-                    ps.pytest
-                  ]))
-                ];
-                src = lib.fileset.toSource {
-                  root = ./.;
-                  fileset = lib.fileset.unions [
-                    ./tests/test_fuzz.py
-                    ./tests/test_merge.py
-                    ./tests/reproduce.py
-                    ./tests/catalogue.py
-                    ./tests/test_catalogue.py
-                    ./tests/test_corpus.py
-                    ./tests/fixtures/fuzz
-                  ];
-                };
-                env = evaluatorEnv pkgs;
-              }
-              ''
-                cp -r $src/tests tests
-                chmod -R u+w tests
-                export HOME=$TMPDIR/home
-                export NIX_STORE_DIR=$TMPDIR/store
-                export NIX_STATE_DIR=$TMPDIR/state
-                export NIX_LOG_DIR=$TMPDIR/log
-                export NIX_CONF_DIR=$TMPDIR/conf
-                mkdir -p $HOME $NIX_CONF_DIR
-                # Locking a flake ref reads the global flake registry, which
-                # the sandbox cannot download. CppNix ignores `flake-registry`
-                # in a file that does not enable `flakes` itself.
-                printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
-                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
-                  store add --mode nar --name source ${nixpkgs}
-                python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_fuzz.py tests/test_merge.py tests/test_catalogue.py tests/test_corpus.py
-                touch $out
-              '';
+          # The fuzz loop tests, the catalogue rows and the merge
+          # catalogue rows run in three checks, so that each one fits the
+          # budget from #30 on every platform (#96).
+          fuzz = fuzzCheck "fuzz" [
+            ./tests/test_fuzz.py
+            ./tests/test_merge.py
+            ./tests/test_corpus.py
+          ];
+          catalogue = fuzzCheck "catalogue" [ ./tests/test_catalogue.py ];
+          catalogue-merge = fuzzCheck "catalogue-merge" [ ./tests/test_catalogue_merge.py ];
 
           # Load the hint fixtures, run the fuzz loop with and without
           # hints under both evaluators, and run the reproducers it prints,

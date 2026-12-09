@@ -1,8 +1,10 @@
-"""Run every row of the fixture catalogue in `tests/catalogue.py`.
+"""Run the rows of the fixture catalogue in `tests/catalogue.py` that do
+not run `merge`, and check the table itself.
 
 The rows run the pinned evaluators, so `evalanche` and the `EVALANCHE_*`
-variables come from `nix develop` or the `fuzz` flake check, which also
-adds the pinned nixpkgs to its private store for the reproducers.
+variables come from `nix develop` or the `catalogue` flake check, which also
+adds the pinned nixpkgs to its private store for the reproducers. The
+`merge` rows run in `tests/test_catalogue_merge.py`.
 """
 
 from __future__ import annotations
@@ -26,7 +28,10 @@ from catalogue import (
 from evalanche.evaluators import EVALUATORS
 
 
-@pytest.mark.parametrize("row", ROWS, ids=[row.case for row in ROWS])
+ROWS_HERE = tuple(row for row in ROWS if not row.merge)
+
+
+@pytest.mark.parametrize("row", ROWS_HERE, ids=[row.case for row in ROWS_HERE])
 def test_row(row: Row, tmp_path):
     row.expect.check(row, row.execute(workdir=tmp_path / "work"), tmp_path)
 

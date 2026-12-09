@@ -461,12 +461,25 @@ both back into the forms that it opens.
 
 ## Checks
 
+Three checks run the fuzz loop, each with a private store.
 `checks.<system>.fuzz` runs `tests/test_fuzz.py`, `tests/test_merge.py` and
-`tests/test_catalogue.py` with a private store. The pinned nixpkgs source is added to that store under
-the name `source`, which is the path `fetchTarball` looks for.
-`tests/reproduce.py` runs each `run` line under `/bin/sh` as pasted, except
-that the new store is one store for each evaluator, seeded once per session
-from that source, so the reproducers run offline in the sandbox.
+`tests/test_corpus.py`. `checks.<system>.catalogue` runs
+`tests/test_catalogue.py`, which holds every catalogue row except the merge
+rows and the tests of the table itself. `checks.<system>.catalogue-merge`
+runs `tests/test_catalogue_merge.py`, which holds the rows whose
+`--property` is `merge` or one of its relations. The split keeps each check
+within the fuzz check budget on every platform (#96). The pinned nixpkgs
+source is added to each store under the name `source`, which is the path
+`fetchTarball` looks for. `tests/reproduce.py` runs each `run` line under
+`/bin/sh` as pasted, except that the new store is one store for each
+evaluator, seeded once per session from that source, so the reproducers run
+offline in the sandbox.
+
+The `Build` workflow runs the three checks as their own jobs on each
+platform, in parallel. Each job times its build step against the budget
+for its platform, writes the time and the budget to the job summary, and
+adds a warning when the check is over budget. The step timeout is twice
+the budget, so only a hang fails the job.
 
 `tests/test_fuzz.py` covers the report around the signatures: the reproducer
 header, `--option`, the same seed giving the same signatures, a clean run
@@ -503,7 +516,8 @@ The catalogue follows #29. Planted modules live in
 `planted/targets.nix`, with the Python hint in `planted/hints.py`.
 
 `tests/catalogue.py` holds one row per case, and `tests/test_catalogue.py`
-runs every row at its fixed seed from the JSON report.
+and `tests/test_catalogue_merge.py` run every row at its fixed seed from the
+JSON report.
 
 - **Planted row**: exit 1 and exactly the listed signatures, each with its
   exact components and id, its shrunk definitions, and the exit code of its

@@ -74,11 +74,10 @@ jobs:
           echo "checked $count commits in $range"
           exit "$status"
 
-  # Every flake check on each supported system. `fuzz` is built on its own
-  # with a step timeout of twice its budget, 5 minutes on Linux and 8 on
-  # macOS, so that only a hang fails the step. Its build inputs are realised
-  # first, so the timeout counts the check alone and not the closure fetch.
-  # `nix flake check` then builds the rest and finds `fuzz` in the store.
+  # Every flake check on each supported system except the three fuzz checks,
+  # which run in `fuzz` below. `nix flake check --no-build` evaluates every
+  # output, and the remaining checks are built after it. The names here
+  # match the `check` axis of `fuzz`.
   checks:
     name: Checks (${{ matrix.system }})
     runs-on: ${{ matrix.runner }}
@@ -89,11 +88,9 @@ jobs:
         include:
           - runner: ubuntu-24.04
             system: x86_64-linux
-            fuzz-timeout: 10
             nix-config: ""
           - runner: ubuntu-24.04-arm
             system: aarch64-linux
-            fuzz-timeout: 10
             nix-config: ""
           # Nix leaves the sandbox off on macOS unless told. The sandbox is
           # relaxed rather than strict, since `harness` and `strategies` read
@@ -101,7 +98,6 @@ jobs:
           # sandbox refuses. Every other check stays sandboxed.
           - runner: macos-15
             system: aarch64-darwin
-            fuzz-timeout: 16
             nix-config: sandbox = relaxed
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -115,19 +111,95 @@ jobs:
             fallback = true
             download-attempts = 10
             ${{ matrix.nix-config }}
-      - name: Realise the fuzz build inputs
+      - name: Evaluate the flake
+        run: nix flake check --no-build
+      - name: Build the other checks
         env:
           SYSTEM: ${{ matrix.system }}
         run: |
-          drv=$(nix eval --raw ".#checks.$SYSTEM.fuzz.drvPath")
-          nix-store --query --references "$drv" | xargs nix-store --realise > /dev/null
-      - name: Build fuzz
-        timeout-minutes: ${{ matrix.fuzz-timeout }}
+          names=$(nix eval --raw ".#checks.$SYSTEM" --apply \
+            'c: toString (builtins.attrNames (removeAttrs c [ "fuzz" "catalogue" "catalogue-merge" ]))')
+          installables=()
+          for name in $names; do
+            installables+=(".#checks.$SYSTEM.$name")
+          done
+          nix build -L --no-link --keep-going "${installables[@]}"
+
+  # The fuzz checks, one job each on each supported system, so they run in
+  # parallel. Each has a wall time budget from #30, 5 minutes on Linux and 8
+  # on macOS, and a step timeout of twice it, so that only a hang fails the
+  # step. The build inputs are realised first, so the time counts the check
+  # alone and not the closure fetch. A check over its budget gets a warning
+  # and a row in the job summary, and does not fail (#96).
+  fuzz:
+    name: Checks (${{ matrix.system }}, ${{ matrix.check }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [x86_64-linux, aarch64-linux, aarch64-darwin]
+        check: [fuzz, catalogue, catalogue-merge]
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+            budget: 300
+            timeout: 10
+            nix-config: ""
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+            budget: 300
+            timeout: 10
+            nix-config: ""
+          - system: aarch64-darwin
+            runner: macos-15
+            budget: 480
+            timeout: 16
+            nix-config: sandbox = relaxed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            fallback = true
+            download-attempts = 10
+            ${{ matrix.nix-config }}
+      - name: Realise the build inputs
         env:
           SYSTEM: ${{ matrix.system }}
-        run: nix build -L --no-link ".#checks.$SYSTEM.fuzz"
-      - name: Build the other checks
-        run: nix flake check -L --keep-going
+          CHECK: ${{ matrix.check }}
+        run: |
+          drv=$(nix eval --raw ".#checks.$SYSTEM.$CHECK.drvPath")
+          nix-store --query --references "$drv" | xargs nix-store --realise > /dev/null
+          echo "START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Build ${{ matrix.check }}
+        id: build
+        timeout-minutes: ${{ matrix.timeout }}
+        env:
+          SYSTEM: ${{ matrix.system }}
+          CHECK: ${{ matrix.check }}
+        run: nix build -L --no-link ".#checks.$SYSTEM.$CHECK"
+      - name: Report the time against the budget
+        if: always() && env.START != ''
+        env:
+          SYSTEM: ${{ matrix.system }}
+          CHECK: ${{ matrix.check }}
+          BUDGET: ${{ matrix.budget }}
+          OUTCOME: ${{ steps.build.outcome }}
+        run: |
+          elapsed=$(( $(date +%s) - START ))
+          echo "$CHECK on $SYSTEM: $elapsed s against a budget of $BUDGET s, build $OUTCOME"
+          {
+            echo "| Check | System | Time | Budget | Build |"
+            echo "|---|---|---|---|---|"
+            echo "| \`$CHECK\` | \`$SYSTEM\` | $elapsed s | $BUDGET s | $OUTCOME |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$elapsed" -gt "$BUDGET" ]; then
+            echo "::warning title=$CHECK over budget::$CHECK took $elapsed s on $SYSTEM against a budget of $BUDGET s"
+          fi
 
   # The test suite outside the sandbox, against a CppNix and a Lix host
   # daemon. Target loading runs the pinned CppNix client under the host
@@ -266,20 +338,21 @@ jobs:
           retention-days: 14
 
   # Single statuses for branch protection, which cannot require a matrix by
-  # name. Each runs whatever its matrix did and passes on `success` alone, so
-  # a failed, cancelled or skipped matrix fails the verdict.
+  # name. Each runs whatever its matrices did and passes on `success` alone,
+  # so a failed, cancelled or skipped matrix fails the verdict.
   checks-verdict:
     name: Checks verdict
     runs-on: ubuntu-24.04
-    needs: checks
+    needs: [checks, fuzz]
     if: always()
     steps:
       - name: Verdict
         env:
-          RESULT: ${{ needs.checks.result }}
+          CHECKS: ${{ needs.checks.result }}
+          FUZZ: ${{ needs.fuzz.result }}
         run: |
-          [ "$RESULT" = success ] || {
-            echo "checks matrix result: $RESULT"
+          [ "$CHECKS" = success ] && [ "$FUZZ" = success ] || {
+            echo "checks matrix result: $CHECKS, fuzz matrix result: $FUZZ"
             exit 1
           }
   host-verdict:
