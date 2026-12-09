@@ -456,8 +456,9 @@ Built in [#26][i26].
 
 ## Input update pull request
 
-The monthly lock update, opened by the maintenance App and expected to fail
-`constraints` and `version`. Settled in [#53][c53].
+The monthly lock update, opened by the maintenance App. A nixpkgs bump fails
+`constraints` until `VERIFIED_REV` moves, and it lands as one signed commit
+holding `flake.lock` and `VERIFIED_REV`. Settled in [#53][c53].
 
 ## Integer window
 

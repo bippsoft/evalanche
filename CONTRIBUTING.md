@@ -91,11 +91,14 @@ change signs its commits.
 ## Input updates
 
 `update-inputs.yml` opens a pull request titled `Update Flake Inputs.` each
-month. It is expected to fail the `constraints` and `version` checks, since
-both pin the nixpkgs rev and the evaluator versions. The maintainer who
-lands it reruns the probes and updates `VERIFIED_REV` in
-`src/evalanche/constraints.py`, the version lines and any catalogue counts
-that move.
+month. A nixpkgs bump fails the `constraints` check until `VERIFIED_REV` and
+its docstring in `src/evalanche/constraints.py` move to the new rev. The
+`version` check is not expected to fail, since it reads both the expected
+and the printed versions from the pinned packages. It fails only when the
+`--version` output changes format or the wrapper runs a different binary.
+Catalogue counts move only when a first-find count changes. The bot commit
+is unsigned, so a maintainer squashes the bump into one commit holding
+`flake.lock` and `VERIFIED_REV`, signs it, and lands it.
 
 ## AI assistance
 
