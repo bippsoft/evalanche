@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+import catalogue
+import reproduce
 from catalogue import (
     CAP_FACTOR,
     FIRST_FIND_LIMIT,
@@ -16,9 +18,12 @@ from catalogue import (
     MIN_EXAMPLES,
     ROWS,
     Clean,
+    TIMEOUT,
     Row,
     cap,
+    reproducer_codes,
 )
+from evalanche.evaluators import EVALUATORS
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[row.case for row in ROWS])
@@ -51,3 +56,17 @@ def test_hint_rows_come_in_pairs():
             assert base.target == row.target
             assert base.seed == row.seed
             assert row.args == (*base.args, "--no-hints")
+
+
+def test_reproducer_timeout(tmp_path, monkeypatch):
+    """A reproducer expected to time out gets the run's evaluation timeout,
+    and any other one that times out fails with the elapsed time and the
+    timeout (#107)."""
+    monkeypatch.setattr(reproduce, "command", lambda text, path, evaluator: ["sleep", "5"])
+    monkeypatch.setattr(catalogue, "REPRODUCER_TIMEOUT", 0.2)
+    report = {"limits": {"timeout": 0.1}}
+    expected = {evaluator.name: TIMEOUT for evaluator in EVALUATORS}
+    assert reproducer_codes("", report, tmp_path, expected) == expected
+    message = EVALUATORS[0].name + r" reproducer timed out after 0\.\d s against a timeout of 0\.2 s"
+    with pytest.raises(AssertionError, match=message):
+        reproducer_codes("", report, tmp_path)

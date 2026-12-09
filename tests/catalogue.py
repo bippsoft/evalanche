@@ -40,6 +40,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -56,9 +57,13 @@ CLEAN_EXAMPLES = 200
 CAP_FACTOR = 4
 FIRST_FIND_LIMIT = 250
 
-# A reproducer that runs longer than the run's evaluation timeout is
+# A reproducer expected to run longer than the run's evaluation timeout is
 # recorded as this instead of an exit code.
 TIMEOUT = "timeout"
+# The timeout of every other reproducer. Its `run` line carries no output
+# limit, so an output-limit reproducer prints all its trace lines, hundreds
+# of megabytes, and runs far longer than one evaluation in the run (#107).
+REPRODUCER_TIMEOUT = 120
 
 
 def cap(first_find: int) -> int:
@@ -184,7 +189,7 @@ class Planted:
             text = failure["reproducer"]["text"]
             if expected.expected is not None:
                 assert f"# expected  {expected.expected}" in text
-            codes = reproducer_codes(text, report, tmp_path)
+            codes = reproducer_codes(text, report, tmp_path, expected.reproducer)
             assert codes == expected.reproducer, codes
         if self.layout is not None:
             human = row.execute(json=False, workdir=tmp_path / "work")
@@ -342,27 +347,43 @@ def definitions(texts: list[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def reproducer_codes(text: str, report: dict, tmp_path: Path) -> dict[str, int | str]:
+def reproducer_codes(
+    text: str, report: dict, tmp_path: Path, expected: dict[str, int | str] | None = None
+) -> dict[str, int | str]:
     """The exit code of the reproducer on each evaluator, run with the
-    command on its `run` line as a user would paste it. A run longer than
-    the evaluation timeout is `TIMEOUT`. Stderr goes to a file, since an
-    output-limit reproducer prints hundreds of megabytes."""
+    command on its `run` line as a user would paste it. Stderr goes to a
+    file, since an output-limit reproducer prints hundreds of megabytes.
+
+    A reproducer that `expected` records as `TIMEOUT` runs with the run's
+    evaluation timeout and is `TIMEOUT` when it reaches it. Every other
+    reproducer runs with `REPRODUCER_TIMEOUT`, and reaching it fails with
+    the elapsed time and the timeout, so a slow runner reads differently
+    from a wrong exit code.
+    """
     path = tmp_path / "repro.nix"
     path.write_text(text)
-    timeout = report["limits"]["timeout"]
     codes: dict[str, int | str] = {}
     for evaluator in EVALUATORS:
+        expect_timeout = expected is not None and expected.get(evaluator.name) == TIMEOUT
+        timeout = report["limits"]["timeout"] if expect_timeout else REPRODUCER_TIMEOUT
         words = reproduce.command(text, path, evaluator)
         log = tmp_path / f"repro-{evaluator.name}.log"
-        with log.open("wb") as stderr:
-            try:
+        start = time.monotonic()
+        try:
+            with log.open("wb") as stderr:
                 done = subprocess.run(
                     words, stdout=subprocess.DEVNULL, stderr=stderr, timeout=timeout, check=False
                 )
-                codes[evaluator.name] = done.returncode
-            except subprocess.TimeoutExpired:
-                codes[evaluator.name] = TIMEOUT
-        log.unlink()
+            codes[evaluator.name] = done.returncode
+        except subprocess.TimeoutExpired:
+            elapsed = time.monotonic() - start
+            assert expect_timeout, (
+                f"the {evaluator.name} reproducer timed out after {elapsed:.1f} s "
+                f"against a timeout of {timeout:g} s"
+            )
+            codes[evaluator.name] = TIMEOUT
+        finally:
+            log.unlink(missing_ok=True)
     return codes
 
 

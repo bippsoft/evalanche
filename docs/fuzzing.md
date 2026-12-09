@@ -507,8 +507,10 @@ runs every row at its fixed seed from the JSON report.
 
 - **Planted row**: exit 1 and exactly the listed signatures, each with its
   exact components and id, its shrunk definitions, and the exit code of its
-  reproducer on each evaluator. A reproducer that runs past the evaluation
-  timeout is recorded as `timeout`.
+  reproducer on each evaluator. A reproducer that the row expects to time out
+  runs with the evaluation timeout and is recorded as `timeout`. Every
+  other reproducer runs with a timeout of 120 s, and one that reaches it
+  fails with its elapsed time and the timeout (#107).
 - **Clean row**: exit 0, no signature, the exact coverage list, and the
   listed classes in `run.outcomes`. Clean rows run 200 examples.
 - **Stopping row**: exit 2 with the listed text on stderr.
