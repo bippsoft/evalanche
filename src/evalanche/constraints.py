@@ -1,6 +1,6 @@
 """The built-in table of standard constrained types.
 
-Verified at nixpkgs 2786a2a72088ecf32aea5b3ec52099e6a7cff78f on CppNix 2.36.0
+Verified at nixpkgs c555305170f8bdcc9d420912c04cdf3d6d61d08c on CppNix 2.36.0
 and Lix 2.95.4. `VERIFIED_REV` holds the same rev, and the `constraints` flake
 check fails when it differs from the `nixpkgs` rev in `flake.lock`.
 
@@ -29,7 +29,7 @@ from fractions import Fraction
 from pathlib import PurePosixPath
 from typing import Any
 
-VERIFIED_REV = "2786a2a72088ecf32aea5b3ec52099e6a7cff78f"
+VERIFIED_REV = "c555305170f8bdcc9d420912c04cdf3d6d61d08c"
 
 CONSTRAINT_MISMATCH = "constraint-mismatch"
 
