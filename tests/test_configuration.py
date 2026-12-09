@@ -671,7 +671,7 @@ def test_derived_components_keep_older_digests():
     # A signature without derived paths keeps the components and the
     # digest it had before #63, and the stored form has no new keys.
     plain = Signature(DIFFERENTIAL, "success | success", option="same.result", grouping="cppnix | lix")
-    assert plain.id == "cba684a8"
+    assert plain.id == "a833f766"
     assert "derived" not in plain.stored()
     mismatch = Signature(
         DIFFERENTIAL, "success | success", grouping="cppnix | lix",
@@ -681,7 +681,7 @@ def test_derived_components_keep_older_digests():
     assert ("derivation", "evalanche-derived-inner") in mismatch.components()
     assert all(name != "option" for name, _ in mismatch.components())
     assert Signature.from_stored(mismatch.stored()) == mismatch
-    assert SCHEME == 3
+    assert SCHEME == 4
 
 
 # Exclusions and removed options (#26).

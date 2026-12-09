@@ -38,6 +38,7 @@ from evalanche.hypothesis_internals import (
 from evalanche.harness import RawResult
 from evalanche.outcome import Outcome
 from evalanche.stores import PrivateStores, SeedError
+from evalanche.strategies import Analysis
 from evalanche.targets import Baseline, BaselineResult
 
 import reproduce
@@ -256,7 +257,7 @@ def test_vendored_lib_frames_are_not_target_frames(tmp_path, form):
         report = to_int_report("./vendored#vendored", cwd=tmp_path)
     else:
         report = to_int_report("-f", "targets.nix", "vendored", cwd=directory)
-    assert report["signatureScheme"] == 3
+    assert report["signatureScheme"] == 4
     assert to_int_position(report) == "to-int.nix:12"
     root = report["target"]["root"]
     assert report["lib"]["root"] == os.path.join(root, "vendor", "lib")
@@ -468,6 +469,110 @@ def test_normalise_store_path_needs_a_store_name():
     assert signature.normalise("/x/" + "a" * 32, None) == "/x/" + "a" * 32
     url = "see file:///nix/store/" + "a" * 32 + "-source/x.nix"
     assert signature.normalise(url, None) == "see file://<store-path>"
+
+
+UNIT_TYPE = "is not of type `string matching the pattern [a-z]+'. Definition values:"
+
+
+@pytest.mark.parametrize(
+    ("raw", "normalised"),
+    [
+        (
+            'option `units."unit-a.x".wants."[definition 1-entry 2]"\' ' + UNIT_TYPE,
+            "option `units.<name>.wants.*' " + UNIT_TYPE,
+        ),
+        # A quoted segment holds `'`, a `"` and a number.
+        (
+            'option `units."it\'s \\"9\\"".wants\' is used 2 times',
+            "option `units.<name>.wants' is used <int> times",
+        ),
+        # A bare name, a keyword and a placeholder in a path.
+        ('option `a\'b."in".<name>.*\' failed', "option `a'b.<name>.<name>.*' failed"),
+        # A code span that is not an option path stays.
+        ("in `string \"x\" 1' and 'y'", "in `string \"x\" 1' and <name>"),
+    ],
+)
+def test_normalise_folds_quoted_option_segments(raw, normalised):
+    """A quoted segment of an option path in a code span reads `<name>`, or
+    `*` for a list element (#97)."""
+    assert signature.normalise(raw, None) == normalised
+
+
+def test_option_component_folds_concrete_keys():
+    schema = {
+        "options": [
+            {"path": ["hosts", "a.b"], "type": "attrs-x", "hasDefault": True},
+        ],
+        "types": {
+            "attrs-x": {"name": "attrs", "functor": "attrs", "description": "attribute set"},
+        },
+    }
+    placeholders = signature.Placeholders(Analysis(schema))
+    option = placeholders.option
+    assert option('units."unit-a.x".wants."[definition 1-entry 2]"') == "units.<name>.wants.*"
+    assert option("units.unit-a.wants") == "units.unit-a.wants"
+    # A declared name stays, and a key below a type without options folds.
+    assert option('hosts."a.b"."k.1".v') == 'hosts."a.b".<name>.v'
+
+
+def test_generated_names_outside_the_selection_give_one_signature(tmp_path):
+    """Every host name reaches `units` outside the selection as a derived
+    name that `showOption` quotes (#97)."""
+    module = tmp_path / "names.nix"
+    for wants, message, option in (
+        (
+            '"${name}!"',
+            "A definition for option `units.<name>.wants.*' " + UNIT_TYPE
+            + "\n- In `<root>/names.nix': <name>",
+            "hosts.<name>.enable",
+        ),
+        ('(throw "unit failed")', "unit failed", "units.<name>.wants"),
+    ):
+        module.write_text(GENERATED_NAMES.replace("WANTS", wants))
+        result = evalanche(
+            "--json", "--seed", "1", "--max-examples", "60", str(module), "--select", "hosts",
+            cwd=tmp_path,
+        )
+        assert result.returncode == 1, result.stderr
+        report = json.loads(result.stdout)
+        assert report["run"]["outcomes"]["cppnix"]["eval-error"] > 1
+        (failure,) = report["failures"]
+        assert (failure["signature"]["message"], failure["signature"]["option"]) == (message, option)
+
+
+# The keys of `hosts` reach `units`, outside the selection, as names that
+# `showOption` quotes. Every host reads its unit, whose second `wants`
+# entry, WANTS, fails.
+GENERATED_NAMES = """{ lib, config, ... }:
+{
+  options.hosts = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule (
+        { name, ... }:
+        {
+          options.enable = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            apply = enable: builtins.deepSeq config.units."unit-${name}.x".wants enable;
+          };
+        }
+      )
+    );
+    default = { };
+  };
+  options.units = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options.wants = lib.mkOption { type = lib.types.listOf (lib.types.strMatching "[a-z]+"); };
+      }
+    );
+    default = { };
+  };
+  config.units = lib.mapAttrs' (
+    name: _: lib.nameValuePair "unit-${name}.x" { wants = [ "ok" WANTS ]; }
+  ) config.hosts;
+}
+"""
 
 
 def test_signature_ids():

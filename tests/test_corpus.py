@@ -124,7 +124,7 @@ def test_fuzz_writes_an_entry(head: Path, tmp_path: Path):
     }
     entry = stored(root)[failure["digest"]]
     assert entry["format"] == 1
-    assert entry["signatureScheme"] == 3
+    assert entry["signatureScheme"] == 4
     assert entry["digest"].startswith(failure["id"])
     assert Signature.from_stored(entry["components"]).digest == entry["digest"]
     assert entry["components"]["message"] == "'builtins.head' called on an empty list"
@@ -261,7 +261,7 @@ def test_older_scheme_entry_moves_to_the_new_digest(head: Path, monkeypatch):
     assert (result["result"], result["digest"], result["movedFrom"]) == ("failing", digest, old)
     assert result["id"] == first["failures"][0]["id"]
     (moved,) = stored(head / ".evalanche").values()
-    assert (moved["signatureScheme"], moved["digest"], moved["count"]) == (3, digest, 2)
+    assert (moved["signatureScheme"], moved["digest"], moved["count"]) == (4, digest, 2)
     assert moved["first"] == entry["first"]
     assert moved["definitions"] == entry["definitions"]
     (directory,) = (head / ".evalanche" / "corpus").iterdir()

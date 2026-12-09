@@ -51,9 +51,9 @@ from evalanche.harness import Frame, RawResult, strip_ansi
 from evalanche.outcome import Outcome, error_text
 from evalanche.constraints import Constraint, NonEmptyList
 from evalanche.strategies import HINTED, Analysis, Option
-from evalanche.values import Attrs, List, NearMiss, Value
+from evalanche.values import BARE_NAME, KEYWORDS, Attrs, List, NearMiss, Value
 
-SCHEME = 3
+SCHEME = 4
 # Hex digits of a signature id, and the shortest display id.
 ID_LENGTH = 8
 
@@ -67,8 +67,16 @@ INVALID_MESSAGE = "invalid value accepted"
 LIST_ENTRY = re.compile(r"\[definition \d+-entry \d+\]")
 
 OPTION_FRAME = re.compile(r"while evaluating the option `(.*)':?$", re.S)
-# Code spans such as an option path in `...' stay as they are.
+# Code spans such as a type in `...' stay as they are.
 CODE_SPAN = re.compile(r"`[^`']*'")
+# A segment of an option path as `showOption` prints it: a bare name, a
+# quoted name, a placeholder, or `*`.
+_SEGMENT = r'[A-Za-z_][A-Za-z0-9_\'-]*|"(?:[^"\\\n]|\\.)*"|<[^<>`\n]*>|\*'
+# A code span that holds an option path. A quoted segment may hold `'`, so
+# this goes before `CODE_SPAN`.
+OPTION_SPAN = re.compile(rf"`(?:{_SEGMENT})(?:\.(?:{_SEGMENT}))*'")
+QUOTED_SEGMENT = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+SPAN = re.compile(f"{OPTION_SPAN.pattern}|{CODE_SPAN.pattern}")
 BUILTIN = re.compile(r"'builtins\.[A-Za-z0-9_']+'")
 QUOTED = re.compile(r"'[^'\n]*'|\"(?:[^\"\\\n]|\\.)*\"")
 FLOAT = re.compile(r"(?<![\w.<])-?\d+\.\d+(?:[eE][+-]?\d+)?(?![\w.>])")
@@ -95,7 +103,10 @@ def normalise(text: str, fixture_root: str | None, target_root: str | None = Non
     The fixture directory becomes `<fixture>`, the target root `<root>`,
     store paths `<store-path>`, quoted tokens `<name>`, and numbers
     `<float>` and `<int>`. A quoted builtin name such as `'builtins.head'`
-    names code, not data, and stays. The target root appears where lib
+    names code, not data, and stays. Code spans stay as well, except that a
+    quoted segment of an option path in one becomes `<name>`, or `*` for a
+    list element, so a generated attribute name gives one text (#97). The
+    target root appears where lib
     lists a definition from a target file, and replacing it keeps the
     signature the same wherever the target is checked out. It goes before
     store paths, so a target inside a store reads `<root>/...` too (#58).
@@ -112,9 +123,9 @@ def normalise(text: str, fixture_root: str | None, target_root: str | None = Non
     def outside_code(pattern: re.Pattern, replacement, value: str) -> str:
         parts = []
         last = 0
-        for span in CODE_SPAN.finditer(value):
+        for span in SPAN.finditer(value):
             parts.append(pattern.sub(replacement, value[last : span.start()]))
-            parts.append(span.group(0))
+            parts.append(_span(span.group(0)))
             last = span.end()
         parts.append(pattern.sub(replacement, value[last:]))
         return "".join(parts)
@@ -125,6 +136,30 @@ def normalise(text: str, fixture_root: str | None, target_root: str | None = Non
     text = outside_code(QUOTED, quoted, text)
     text = outside_code(FLOAT, "<float>", text)
     return outside_code(INT, "<int>", text)
+
+
+def _span(span: str) -> str:
+    """A code span with the quoted segments of an option path folded."""
+    if OPTION_SPAN.fullmatch(span):
+        return QUOTED_SEGMENT.sub(_quoted_segment, span)
+    return span
+
+
+def _quoted_segment(match: re.Match) -> str:
+    """The placeholder for a quoted segment of an option path."""
+    name = re.sub(r"\\(.)", r"\1", match.group(0)[1:-1])
+    return "*" if LIST_ENTRY.fullmatch(name) else "<name>"
+
+
+def fold(segment: str) -> str:
+    """A concrete key of an option path in placeholder form when
+    `showOption` quotes it: `*` for a list element, else `<name>` (#97).
+    A key that `showOption` prints bare stays."""
+    if segment == "*" or re.fullmatch(r"<[^>]*>", segment):
+        return segment
+    if BARE_NAME.fullmatch(segment) and segment not in KEYWORDS:
+        return segment
+    return "*" if LIST_ENTRY.fullmatch(segment) else "<name>"
 
 
 def frame_file(frame: Frame) -> str | None:
@@ -236,7 +271,10 @@ class Placeholders:
         self.types: dict[str, str] = {}
 
     def option(self, text: str | None) -> str | None:
-        """An option path from a message in placeholder form."""
+        """An option path from a message in placeholder form. A key that the
+        schema walk leaves concrete, outside every declared option or below
+        a type without options, becomes `<name>` or `*` when `showOption`
+        quotes it, as in a message (#97). Declared option names stay."""
         if text is None:
             return None
         return coverage.show_path(self.path(parse_option(text)))
@@ -255,7 +293,7 @@ class Placeholders:
                 return (*o.path, *self._type(o.type, rest))
         if freeform is not None:
             return self._type(freeform, segments)
-        return segments
+        return tuple(fold(s) for s in segments)
 
     def _type(self, type_id: str, segments: tuple[str, ...]) -> tuple[str, ...]:
         if not segments:
@@ -280,7 +318,7 @@ class Placeholders:
                 for child in nested.values():
                     if analysis.kinds[child] in ("submodule", "attrsOf", "lazyAttrsOf", "listOf"):
                         return self._type(child, segments)
-        return segments
+        return tuple(fold(s) for s in segments)
 
     def declared(self, path: tuple[str | int, ...]) -> tuple[str | None, tuple[str, ...]]:
         """The deepest declared option holding the value path `path`, in

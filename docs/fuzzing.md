@@ -320,8 +320,21 @@ would change with the checkout location. The target root goes before store
 paths, so a file of a target inside a store reads `<root>/...` as well, and
 two target files stay apart. A store path is any path whose entry name is
 32 nix-base32 digits and `-`, in any store directory, so a run with another
-`NIX_STORE_DIR` signs the same way (#58). A quoted builtin name such as `'builtins.head'` and a code span such
-as an option path in `` `a.b' `` stay as they are.
+`NIX_STORE_DIR` signs the same way (#58). A quoted builtin name such as
+`'builtins.head'` and a code span such as a type in `` `signed integer' ``
+stay as they are.
+
+In a code span that holds an option path, every quoted segment becomes
+`<name>`, and a list element such as `"[definition 1-entry 2]"` becomes
+`*` (#97). The `option` component does the same for each key that the
+schema walk leaves concrete, which is a key outside every declared option
+or below a type without options, while a declared option name stays. A
+generated attribute name that reaches an option path outside the selection
+then gives one signature for every name, and a derived name such as
+`acme-<name>` folds because the whole segment is replaced. A segment holding
+`'` stays inside its code span. `showOption` prints a name bare when it is
+a Nix identifier and not a keyword, so a generated key such as `abc` stays
+concrete and still gives a signature of its own.
 
 A target frame is a frame whose canonical file lies under the target root
 and not under the lib root. The target root is the flake directory in the
@@ -342,7 +355,8 @@ and every frame under the target root counts.
 
 The id is the first 8 hex digits of sha256 over the scheme version and the
 components, each written `name=value` and joined by NUL bytes. The scheme is
-`3` since #58, which replaces the target root before store paths and finds
+`4` since #97, which folds quoted segments of option paths. Scheme `3` came
+with #58, which replaces the target root before store paths and finds
 store paths in any store directory. Scheme `2` came with the lib root rule
 of #40, which moved positions for targets with a copy of `lib` under the
 root.
@@ -351,7 +365,7 @@ A derived mismatch of #63, where the configuration values agree and a
 derived path differs, signs with `derived` and `derivation` in place of
 `option`, as [configuration.md](configuration.md#comparison) describes.
 Neither component appears on any other signature, so adding them changed
-no id and the scheme stays `3`. A corpus entry stores them only when they
+no id. A corpus entry stores them only when they
 are set, so an entry stored before #63 still compares equal on a scheme
 migration.
 

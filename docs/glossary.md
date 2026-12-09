@@ -40,6 +40,7 @@ in [#26][i26].
 [i78]: https://github.com/bippsoft/evalanche/issues/78
 [i83]: https://github.com/bippsoft/evalanche/issues/83
 [i85]: https://github.com/bippsoft/evalanche/issues/85
+[i97]: https://github.com/bippsoft/evalanche/issues/97
 
 ## Adding field
 
@@ -586,7 +587,8 @@ An evaluator message with ANSI codes stripped and literals replaced by
 Settled in [#14][c14]. `<root>` replaces the target root, which lib prints in
 the definition list of a type check. It goes after `<fixture>` and before
 `<store-path>`, which replaces a store-shaped path, as settled in
-[#58][i58].
+[#58][i58]. A quoted segment of an option path in a code span reads
+`<name>`, or `*` for a list element, as settled in [#97][i97].
 
 ## Observation record
 
@@ -838,8 +840,8 @@ and the corpus shows the display id in its place. Settled in [#14][c14].
 ## Signature scheme
 
 The version number of the signature rules, hashed into every signature id.
-Settled in [#14][c14]. It is `3` since [#58][i58], which replaces the target
-root before store paths and finds store paths in any store directory.
+Settled in [#14][c14]. It is `4` since [#97][i97], which folds quoted
+segments of option paths in messages and in the `option` component.
 
 ## Signature status
 

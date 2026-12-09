@@ -229,7 +229,7 @@ read end the walk at their parent. The walk does not check whether a
 derivation it passes through differs in its own attributes as well.
 
 ```
-1  differential  success | success  1b4b29c8
+1  differential  success | success  6785f485
    groups    cppnix | lix
    build.out differs between groups
    derived   build.out
@@ -239,7 +239,7 @@ derivation it passes through differs in its own attributes as well.
 ```
 
 Neither component appears on any other signature shape, so every earlier
-digest is unchanged and the signature scheme stays `3`.
+digest was unchanged and the signature scheme did not move.
 
 ## Dotted flake fragments
 

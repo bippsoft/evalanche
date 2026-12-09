@@ -210,7 +210,8 @@ class `expected-error`, which is checked in place of `eval-error`.
 - `message` is a full regex over the normalised message from #14, so a quoted
   token reads `<name>` and a number `<int>`.
 - `option` is a path in placeholder form, matched against the innermost
-  `while evaluating the option` frame.
+  `while evaluating the option` frame. A quoted key outside the declared
+  options reads `<name>` there, as in the signature (#97).
 - `at` is a file relative to the target root, matched against the innermost
   target frame.
 
