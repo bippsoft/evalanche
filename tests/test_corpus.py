@@ -46,6 +46,7 @@ from evalanche.values import (
 )
 
 import catalogue
+import reproduce
 
 FIXTURES = catalogue.FIXTURES
 HEAD = FIXTURES / "planted" / "head-empty-list.nix"
@@ -492,6 +493,9 @@ def test_store_files_replay_and_reproduce(tmp_path: Path):
     assert catalogue.reproducer_codes(text, report, tmp_path) == {"cppnix": 1, "lix": 1}
     path = tmp_path / "plain.nix"
     path.write_text(text)
+    # The plain line reads the caller's store, which a flake check fills
+    # only on request.
+    reproduce.pinned_store_path()
     for evaluator in EVALUATORS:
         plain = subprocess.run(
             [str(evaluator.bin_dir() / "nix-instantiate"), "--eval", "--strict", str(path)],

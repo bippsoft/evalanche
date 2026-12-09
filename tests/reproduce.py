@@ -2,9 +2,9 @@
 
 The line opens a new private store, which fetches the pinned nixpkgs. The
 flake checks have no network, so the new store is replaced with one store
-for each evaluator, seeded once per session with the pinned source from the
-caller's store. The checks add that source to their store first. The line
-runs under `/bin/sh` with `exec`, which checks its quoting and passes a
+for each evaluator, seeded once per session by adding the pinned source
+from its path in the host store, the parent of `EVALANCHE_PINNED_LIB`. The
+line runs under `/bin/sh` with `exec`, which checks its quoting and passes a
 signal death through.
 """
 
@@ -12,44 +12,61 @@ from __future__ import annotations
 
 import atexit
 import functools
-import json
+import os
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from evalanche import oneshot, reproducer
-from evalanche.evaluators import CPPNIX, EVALUATORS, pinned_source
+from evalanche import harness, reproducer
+from evalanche.evaluators import EVALUATORS, pinned_lib
 from evalanche.stores import PrivateStores
 
 NEW_STORE = '$(realpath "$(mktemp -d)")'
 
 
+def add_source(evaluator, store: str | None = None) -> str:
+    """Add the pinned nixpkgs source from its path in the host store, the
+    parent of `EVALANCHE_PINNED_LIB`, to `store` or the caller's store,
+    under the name `source`, which is the path `fetchTarball` looks for.
+    Return the store path."""
+    result = subprocess.run(
+        evaluator.add_command("source", pinned_lib().parent, store),
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, NO_COLOR="1"),
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
 @functools.cache
 def pinned_store_path() -> str:
-    """The store path of the pinned nixpkgs source in the caller's store.
-
-    `fetchTarball` names the store path from the NAR hash and finds it in
-    the caller's store without a download. In the flake checks, which use a
-    store of their own, it is the copy that `nix store add` made.
-    """
-    source = pinned_source()
-    expression = (
-        f"builtins.fetchTarball {{ url = {json.dumps(source.url)}; "
-        f"sha256 = {json.dumps(source.nar_hash)}; }}"
-    )
-    result = oneshot.evaluate(CPPNIX, expression, json=True)
-    assert result.ok, result.stderr
-    return json.loads(result.stdout)
+    """The store path of the pinned nixpkgs source in the caller's store,
+    added there once per session. A flake check uses a store of its own,
+    which holds no copy until this adds one."""
+    return add_source(EVALUATORS[0])
 
 
 @functools.cache
 def seeded_stores() -> PrivateStores:
-    """Private stores that hold the pinned nixpkgs source."""
+    """Private stores that hold the pinned nixpkgs source.
+
+    Each evaluator adds the source under the name `source`, which is the
+    path `fetchTarball` looks for, to its own store, all in parallel. The
+    caller's store needs no copy of it.
+    """
     workdir = Path(tempfile.mkdtemp(prefix="evalanche-reproduce-"))
     atexit.register(shutil.rmtree, workdir, ignore_errors=True)
     stores = PrivateStores.create(workdir, EVALUATORS)
-    stores.seed(EVALUATORS, [pinned_store_path()])
+
+    def add(evaluator) -> None:
+        add_source(evaluator, harness.local_store_url(stores.roots[evaluator.name]))
+
+    with ThreadPoolExecutor(max_workers=len(EVALUATORS)) as pool:
+        list(pool.map(add, EVALUATORS))
     return stores
 
 

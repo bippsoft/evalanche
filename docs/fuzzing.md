@@ -482,12 +482,13 @@ Three checks run the fuzz loop, each with a private store.
 rows and the tests of the table itself. `checks.<system>.catalogue-merge`
 runs `tests/test_catalogue_merge.py`, which holds the rows whose
 `--property` is `merge` or one of its relations. The split keeps each check
-within the fuzz check budget on every platform (#96). The pinned nixpkgs
-source is added to each store under the name `source`, which is the path
-`fetchTarball` looks for. `tests/reproduce.py` runs each `run` line under
-`/bin/sh` as pasted, except that the new store is one store for each
-evaluator, seeded once per session from that source, so the reproducers run
-offline in the sandbox.
+within the fuzz check budget on every platform (#96). `tests/reproduce.py`
+runs each `run` line under `/bin/sh` as pasted, except that the new store is
+one store for each evaluator. Once per session, each evaluator adds the
+pinned nixpkgs source from the host store to its own store under the name
+`source`, which is the path `fetchTarball` looks for, so the reproducers run
+offline in the sandbox. The evaluators add it in parallel, and the checks
+keep no copy in their own store (#108).
 
 The `Build` workflow runs the three checks as their own jobs on each
 platform, in parallel. Each job times its build step against the budget

@@ -10,12 +10,17 @@ from pathlib import Path
 class Evaluator:
     """One evaluator under test. `family` names the code base, `cppnix` or
     `lix`, so that two versions of one evaluator share it. The wording table
-    and the divergence list pair the sides of different families (#46)."""
+    and the divergence list pair the sides of different families (#46).
+
+    `add_path` is the `nix` subcommand that adds a path to a store under a
+    name of the caller's choosing. Lix 2.95.4 has only `store add-path`, and
+    CppNix 2.36.0 keeps it as a deprecated alias of `store add`."""
 
     name: str
     env_var: str
     override: Path | None = None
     family: str | None = None
+    add_path: tuple[str, ...] = ("store", "add-path")
 
     @property
     def kin(self) -> str:
@@ -32,6 +37,21 @@ class Evaluator:
                 "or inside `nix develop`."
             )
         return Path(value)
+
+    def add_command(self, name: str, path: Path, store: str | None = None) -> list[str]:
+        """The argv that adds `path` to `store`, or to the caller's store
+        when it is None, as a store path named `name`. It prints the path."""
+        where = [] if store is None else ["--store", store]
+        return [
+            str(self.bin_dir() / "nix"),
+            "--extra-experimental-features",
+            "nix-command",
+            *self.add_path,
+            "--name",
+            name,
+            *where,
+            str(path),
+        ]
 
     def version(self) -> str:
         result = subprocess.run(

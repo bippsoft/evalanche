@@ -4,8 +4,9 @@ misses, the `range` hint near misses and `ctx.invalid`.
 
 Every test runs the pinned evaluators, so `evalanche` and the
 `EVALANCHE_*` variables come from `nix develop` or the `invalid` flake
-check. The reproducers fetch the pinned nixpkgs by its NAR hash, which the
-check adds to its private store so that no download happens.
+check. The reproducers fetch the pinned nixpkgs by its NAR hash, which
+`tests/reproduce.py` adds to their private stores so that no download
+happens.
 """
 
 from __future__ import annotations

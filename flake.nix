@@ -176,8 +176,6 @@
                 # the sandbox cannot download. CppNix ignores `flake-registry`
                 # in a file that does not enable `flakes` itself.
                 printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
-                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
-                  store add --mode nar --name source ${nixpkgs}
                 python3 -m pytest -p no:cacheprovider --rootdir "$PWD" ${
                   lib.concatMapStringsSep " " (test: "tests/${baseNameOf test}") tests
                 }
@@ -377,8 +375,6 @@
                 export NIX_LOG_DIR=$TMPDIR/log
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
-                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
-                  store add --mode nar --name source ${nixpkgs}
                 python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_hints.py
                 touch $out
               '';
@@ -415,8 +411,6 @@
                 export NIX_LOG_DIR=$TMPDIR/log
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
-                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
-                  store add --mode nar --name source ${nixpkgs}
                 python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_invalid.py
                 touch $out
               '';
@@ -457,8 +451,6 @@
                 export NIX_CONF_DIR=$TMPDIR/conf
                 mkdir -p $HOME $NIX_CONF_DIR
                 printf 'experimental-features = nix-command flakes\nflake-registry =\n' > $NIX_CONF_DIR/nix.conf
-                ${(evaluators pkgs).cppnix}/bin/nix --extra-experimental-features nix-command \
-                  store add --mode nar --name source ${nixpkgs}
                 python3 -m pytest -p no:cacheprovider --rootdir "$PWD" tests/test_configuration.py
                 touch $out
               '';
