@@ -48,7 +48,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       # nixos-unstable advances once the Linux jobs on Hydra pass, while
       # nixpkgs-unstable also waits for the darwin jobs. A rev ahead of the
       # darwin channel can miss its aarch64-darwin binaries on
